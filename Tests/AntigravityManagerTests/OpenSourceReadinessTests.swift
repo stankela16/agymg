@@ -62,12 +62,21 @@ final class OpenSourceReadinessTests: XCTestCase {
             developerDir.path
         )
 
-        // 4. ~/Desktop/Projects has top priority when present
+        // 4. ~/Developer MUST outrank ~/Desktop/Projects (avoids Desktop TCC prompt trap)
         let desktopProjects = fakeHome.appendingPathComponent("Desktop/Projects", isDirectory: true)
         try fm.createDirectory(at: desktopProjects, withIntermediateDirectories: true)
         XCTAssertEqual(
             PathConstants.resolveDefaultProjectsDirectory(in: fakeHome, fileManager: fm).path,
-            desktopProjects.path
+            developerDir.path
+        )
+
+        // 5. ~/Desktop/Projects is only used as last-resort fallback when no non-TCC developer roots exist
+        let desktopOnlyHome = sandboxDir.appendingPathComponent("desktop-only-home", isDirectory: true)
+        let desktopOnlyProjects = desktopOnlyHome.appendingPathComponent("Desktop/Projects", isDirectory: true)
+        try fm.createDirectory(at: desktopOnlyProjects, withIntermediateDirectories: true)
+        XCTAssertEqual(
+            PathConstants.resolveDefaultProjectsDirectory(in: desktopOnlyHome, fileManager: fm).path,
+            desktopOnlyProjects.path
         )
     }
 

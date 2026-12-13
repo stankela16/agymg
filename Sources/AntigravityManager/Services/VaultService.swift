@@ -6,6 +6,10 @@ public struct GlobalSelection: Codable, Sendable {
     public var enabledSkillIds: Set<String>
     public var enabledPluginIds: Set<String>
 
+    public var isEmpty: Bool {
+        enabledMCPServerIds.isEmpty && enabledSkillIds.isEmpty && enabledPluginIds.isEmpty
+    }
+
     public init(
         enabledMCPServerIds: Set<String> = [],
         enabledSkillIds: Set<String> = [],
@@ -17,7 +21,7 @@ public struct GlobalSelection: Codable, Sendable {
     }
 }
 
-/// What was created outside the Manager and just landed in the Vault.
+/// What was created or updated outside the Manager and just landed in the Vault.
 public struct ExternalAdoption: Sendable {
     public var serverIds: Set<String> = []
     public var skillIds: Set<String> = []
@@ -27,15 +31,56 @@ public struct ExternalAdoption: Sendable {
     public var isEmpty: Bool { serverIds.isEmpty && skillIds.isEmpty && pluginIds.isEmpty && projectIds.isEmpty }
 }
 
+/// Recorded when a Vault JSON file exists on disk but cannot be decoded.
+public struct VaultLoadError: Equatable, Sendable {
+    public let domain: String
+    public let fileURL: URL
+    public let message: String
+    public let backupURL: URL?
+    public let timestamp: Date
+
+    public init(domain: String, fileURL: URL, message: String, backupURL: URL?, timestamp: Date = Date()) {
+        self.domain = domain
+        self.fileURL = fileURL
+        self.message = message
+        self.backupURL = backupURL
+        self.timestamp = timestamp
+    }
+}
+
+public enum VaultPersistenceError: LocalizedError, Sendable {
+    case refusedEmptyOverwriteOfCorruptVault(domain: String, fileURL: URL)
+
+    public var errorDescription: String? {
+        switch self {
+        case .refusedEmptyOverwriteOfCorruptVault(let domain, let fileURL):
+            return "Refused to overwrite corrupt Vault file for '\(domain)' at \(fileURL.path) with empty data."
+        }
+    }
+}
+
 public actor VaultService {
     private let fm = FileManager.default
 
+    public private(set) var lastLoadError: VaultLoadError? = nil
+    public private(set) var lastWriteError: String? = nil
+    public private(set) var corruptDomains: Set<String> = []
+    private var preservedCorruptHashes: [String: String] = [:]
+
     public init() {}
+
+    public func clearLastLoadError() {
+        lastLoadError = nil
+    }
 
     public func initializeVaultIfNeeded() {
         let vaultDir = PathConstants.vaultDirectory
         if !fm.fileExists(atPath: vaultDir.path) {
-            try? fm.createDirectory(at: vaultDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            do {
+                try fm.createDirectory(at: vaultDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            } catch {
+                PersistentLogger.shared.error("Failed to create Vault directory: \(error.localizedDescription)", category: "vault")
+            }
         }
         _ = Darwin.chmod(vaultDir.path, 0o700)
 
@@ -54,13 +99,16 @@ public actor VaultService {
             try? fm.createDirectory(at: vaultSkillsDir, withIntermediateDirectories: true)
         }
 
-        // Tighten permissions on pre-existing Vault & global MCP manifests (e.g. when upgrading from v1.0.0)
+        // Tighten permissions on pre-existing Vault & global MCP manifests (including backup copies)
+        let globalConfigDir = PathConstants.globalConfigDirectory
         for sensitiveFile in [
             PathConstants.vaultMCPFile,
             PathConstants.vaultProjectsFile,
             PathConstants.vaultGlobalConfigFile,
             PathConstants.activeContextFile,
-            PathConstants.globalMCPConfigFile
+            PathConstants.globalMCPConfigFile,
+            globalConfigDir.appendingPathComponent("mcp_config.json.bak"),
+            globalConfigDir.appendingPathComponent("mcp_config.json.backup")
         ] {
             let resolved = sensitiveFile.resolvingSymlinksInPath()
             if fm.fileExists(atPath: resolved.path) {
@@ -80,7 +128,7 @@ public actor VaultService {
         var initialGlobalSkillIds: Set<String> = []
         var initialGlobalPluginIds: Set<String> = []
 
-        // 1. Read existing global mcp_config.json
+        // 1. Read existing global mcp_config.json (preserving Antigravity 2.40 "url" alongside legacy "serverUrl")
         if fm.fileExists(atPath: PathConstants.globalMCPConfigFile.path) {
             do {
                 let data = try Data(contentsOf: PathConstants.globalMCPConfigFile)
@@ -88,10 +136,9 @@ public actor VaultService {
                    let servers = json["mcpServers"] as? [String: Any] {
                     for (id, rawValue) in servers where PathConstants.isSafeResourceId(id) {
                         if let rawDict = rawValue as? [String: Any] {
-                            let jsonDict = rawDict.mapValues { JSONValue(any: $0) }
-                            let def = MCPServerDefinition(id: id, config: jsonDict)
-                            masterServers[id] = def
-                            let isDisabled = (rawDict["disabled"] as? Bool) ?? false
+                            let isDisabled = Self.isDisabledFlag(rawDict["disabled"])
+                            let cleaned = antigravityConfig(from: rawDict, preserveURLKey: true)
+                            masterServers[id] = MCPServerDefinition(id: id, config: cleaned)
                             if !isDisabled {
                                 initialGlobalServerIds.insert(id)
                             }
@@ -99,9 +146,7 @@ public actor VaultService {
                     }
                 }
             } catch {
-                if !PathConstants.isRunningUnderTests {
-                    print("VaultService bootstrap error reading global config: \(error)")
-                }
+                PersistentLogger.shared.error("VaultService bootstrap error reading global config: \(error.localizedDescription)", category: "vault")
             }
         }
 
@@ -109,7 +154,7 @@ public actor VaultService {
         for configFile in PathConstants.allClaudeConfigFiles where fm.fileExists(atPath: configFile.path) {
             let root = readJSONObject(at: configFile)
             for (id, rawDict) in mcpServers(in: root) where PathConstants.isSafeResourceId(id) {
-                let converted = antigravityConfig(from: rawDict)
+                let converted = antigravityConfig(from: rawDict, preserveURLKey: false)
                 if var existing = masterServers[id] {
                     if mergeMissingCredentials(from: converted, into: &existing.config) {
                         masterServers[id] = existing
@@ -122,15 +167,19 @@ public actor VaultService {
             if let claudeProjects = root["projects"] as? [String: [String: Any]] {
                 for (_, projEntry) in claudeProjects {
                     for (id, rawDict) in mcpServers(in: projEntry) where PathConstants.isSafeResourceId(id) && masterServers[id] == nil {
-                        masterServers[id] = MCPServerDefinition(id: id, config: antigravityConfig(from: rawDict))
+                        masterServers[id] = MCPServerDefinition(id: id, config: antigravityConfig(from: rawDict, preserveURLKey: false))
                     }
                 }
             }
         }
 
-        // 3. Bootstrap existing global skills from Antigravity (~/.gemini/config/skills) and Claude Code (~/.claude/skills)
-        // Adopt physical folders into the Vault and replace them with symlinks so toggles and edits work symmetrically.
-        for skillsDir in [PathConstants.globalSkillsDirectory, PathConstants.claudeGlobalSkillsDirectory] {
+        // 3. Bootstrap existing global skills from Antigravity (~/.gemini/config/skills),
+        // Claude Code (~/.claude/skills), and universal ~/.agents/skills
+        for skillsDir in [
+            PathConstants.globalSkillsDirectory,
+            PathConstants.claudeGlobalSkillsDirectory,
+            PathConstants.agentsGlobalSkillsDirectory
+        ] {
             guard let items = try? fm.contentsOfDirectory(at: skillsDir, includingPropertiesForKeys: [.isDirectoryKey], options: []) else {
                 continue
             }
@@ -168,6 +217,7 @@ public actor VaultService {
         }
 
         // 3b. Bootstrap existing global plugins from Antigravity (~/.gemini/config/plugins)
+        let marketplaceStates = PluginScannerService.marketplacePluginEnabledStates()
         if let pluginItems = try? fm.contentsOfDirectory(at: PathConstants.globalPluginsDirectory, includingPropertiesForKeys: [.isDirectoryKey], options: []) {
             for item in pluginItems where item.lastPathComponent != "agy-manager" && !item.lastPathComponent.hasPrefix(".") {
                 let pluginId = item.lastPathComponent
@@ -175,9 +225,14 @@ public actor VaultService {
                 var isDir: ObjCBool = false
                 guard fm.fileExists(atPath: item.path, isDirectory: &isDir), isDir.boolValue else { continue }
                 let isLink = (try? fm.destinationOfSymbolicLink(atPath: item.path)) != nil
+                let isMarketplace = marketplaceStates[pluginId] != nil
                 let destURL = PathConstants.vaultPluginsDirectory.appendingPathComponent(pluginId, isDirectory: true)
                 if !isLink {
-                    if !fm.fileExists(atPath: destURL.path) {
+                    if isMarketplace {
+                        if !fm.fileExists(atPath: destURL.path) {
+                            try? fm.copyItem(at: item, to: destURL)
+                        }
+                    } else if !fm.fileExists(atPath: destURL.path) {
                         if (try? fm.moveItem(at: item, to: destURL)) != nil {
                             try? fm.createSymbolicLink(at: item, withDestinationURL: destURL)
                         } else if (try? fm.copyItem(at: item, to: destURL)) != nil {
@@ -196,7 +251,9 @@ public actor VaultService {
                     }
                 }
                 if fm.fileExists(atPath: destURL.path) || isLink {
-                    initialGlobalPluginIds.insert(pluginId)
+                    if marketplaceStates[pluginId] != false {
+                        initialGlobalPluginIds.insert(pluginId)
+                    }
                 }
             }
         }
@@ -215,21 +272,20 @@ public actor VaultService {
                    let servers = json["mcpServers"] as? [String: Any] {
                     for (id, rawValue) in servers where PathConstants.isSafeResourceId(id) {
                         if let rawDict = rawValue as? [String: Any], masterServers[id] == nil {
-                            let jsonDict = rawDict.mapValues { JSONValue(any: $0) }
-                            masterServers[id] = MCPServerDefinition(id: id, config: jsonDict)
+                            masterServers[id] = MCPServerDefinition(
+                                id: id,
+                                config: antigravityConfig(from: rawDict, preserveURLKey: true)
+                            )
                         }
                     }
                 }
             }
 
-            // Save projects
             saveProjects(discoveredProjects)
         }
 
-        // Save master servers
         saveServers(Array(masterServers.values))
 
-        // Save initial global selection
         saveGlobalSelection(GlobalSelection(
             enabledMCPServerIds: initialGlobalServerIds,
             enabledSkillIds: initialGlobalSkillIds,
@@ -237,17 +293,93 @@ public actor VaultService {
         ))
     }
 
+    // MARK: - Corrupt File Preservation & Sanitization
+
+    @discardableResult
+    private func preserveCorruptFile(at fileURL: URL, domain: String, error: Error) -> URL? {
+        let canonical = fileURL.resolvingSymlinksInPath()
+        var backupURL: URL? = nil
+
+        if let rawData = try? Data(contentsOf: canonical) {
+            let contentHash = PathConstants.stableShortHash(rawData.base64EncodedString(), length: 16)
+            if preservedCorruptHashes[canonical.path] != contentHash {
+                let formatter = DateFormatter()
+                formatter.locale = Locale(identifier: "en_US_POSIX")
+                formatter.timeZone = TimeZone(secondsFromGMT: 0)
+                formatter.dateFormat = "yyyyMMdd-HHmmss-SSS"
+                let candidate = canonical.deletingLastPathComponent()
+                    .appendingPathComponent("\(canonical.lastPathComponent).corrupt-\(formatter.string(from: Date()))")
+                do {
+                    try PathConstants.writeSecureData(rawData, to: candidate, permissions: 0o600)
+                    backupURL = candidate
+                    preservedCorruptHashes[canonical.path] = contentHash
+                } catch {
+                    PersistentLogger.shared.error("Failed to preserve corrupt \(domain) file at \(candidate.path): \(error.localizedDescription)", category: "vault")
+                }
+            }
+        }
+
+        corruptDomains.insert(domain)
+        lastLoadError = VaultLoadError(
+            domain: domain,
+            fileURL: canonical,
+            message: error.localizedDescription,
+            backupURL: backupURL
+        )
+        PersistentLogger.shared.error(
+            "Corrupt Vault file for '\(domain)' at \(canonical.path): \(error.localizedDescription)" +
+            (backupURL.map { " (preserved at \($0.lastPathComponent))" } ?? ""),
+            category: "vault"
+        )
+        return backupURL
+    }
+
+    private func isExistingFileCorrupt<T: Decodable>(at url: URL, as type: T.Type) -> Bool {
+        let canonical = url.resolvingSymlinksInPath()
+        guard fm.fileExists(atPath: canonical.path) else { return false }
+        guard let data = try? Data(contentsOf: canonical) else { return true }
+        return (try? JSONDecoder().decode(T.self, from: data)) == nil
+    }
+
+    public static func sanitizeMCPConfig(_ config: [String: JSONValue]) -> [String: JSONValue] {
+        var cleaned = config
+        cleaned.removeValue(forKey: "disabled")
+        return cleaned
+    }
+
+    private static func isDisabledFlag(_ rawValue: Any?) -> Bool {
+        if let boolVal = rawValue as? Bool {
+            return boolVal
+        }
+        if let numVal = rawValue as? NSNumber {
+            return numVal.boolValue
+        }
+        return false
+    }
+
+    // MARK: - Servers
+
     public func loadServers() -> [MCPServerDefinition] {
-        guard let data = try? Data(contentsOf: PathConstants.vaultMCPFile) else {
+        let fileURL = PathConstants.vaultMCPFile
+        guard fm.fileExists(atPath: fileURL.path) else {
+            corruptDomains.remove("servers")
             return []
         }
+
         do {
-            let list = try JSONDecoder().decode([MCPServerDefinition].self, from: data)
-            return list.sorted { $0.id < $1.id }
-        } catch {
-            if !PathConstants.isRunningUnderTests {
-                print("VaultService error decoding servers: \(error)")
+            let list: [MCPServerDefinition] = try FileLock.withFileLock(at: fileURL, shared: true) {
+                let data = try Data(contentsOf: fileURL)
+                return try JSONDecoder().decode([MCPServerDefinition].self, from: data)
             }
+            corruptDomains.remove("servers")
+            let sanitized = list.map { server -> MCPServerDefinition in
+                var copy = server
+                copy.config = Self.sanitizeMCPConfig(copy.config)
+                return copy
+            }
+            return sanitized.sorted { $0.id < $1.id }
+        } catch {
+            preserveCorruptFile(at: fileURL, domain: "servers", error: error)
             return []
         }
     }
@@ -263,8 +395,10 @@ public actor VaultService {
            let servers = json["mcpServers"] as? [String: Any] {
             for (id, rawValue) in servers where PathConstants.isSafeResourceId(id) {
                 if let rawDict = rawValue as? [String: Any] {
-                    let jsonDict = rawDict.mapValues { JSONValue(any: $0) }
-                    inMemory[id] = MCPServerDefinition(id: id, config: jsonDict)
+                    inMemory[id] = MCPServerDefinition(
+                        id: id,
+                        config: antigravityConfig(from: rawDict, preserveURLKey: true)
+                    )
                 }
             }
         }
@@ -287,7 +421,7 @@ public actor VaultService {
                let servers = json["mcpServers"] as? [String: Any] {
                 for (id, rawValue) in servers where PathConstants.isSafeResourceId(id) {
                     if let rawDict = rawValue as? [String: Any] {
-                        let jsonDict = rawDict.mapValues { JSONValue(any: $0) }
+                        let jsonDict = antigravityConfig(from: rawDict, preserveURLKey: true)
                         if var existing = masterServers[id] {
                             if mergeMissingCredentials(from: jsonDict, into: &existing.config) {
                                 masterServers[id] = existing
@@ -296,8 +430,7 @@ public actor VaultService {
                         } else {
                             masterServers[id] = MCPServerDefinition(id: id, config: jsonDict)
                             didAdd = true
-                            let isDisabled = (rawDict["disabled"] as? Bool) ?? false
-                            if !isDisabled {
+                            if !Self.isDisabledFlag(rawDict["disabled"]) {
                                 newGlobalIds.insert(id)
                             }
                         }
@@ -306,15 +439,12 @@ public actor VaultService {
             }
         }
 
-        // 2. Scan projects (only standalone agy-manager wrappers and direct .agents/mcp_config.json;
-        // plugin-bundled MCP servers belong to their plugins and must not be duplicated into master_mcp.json)
+        // 2. Scan projects (only standalone agy-manager wrappers and direct .agents/mcp_config.json)
         for project in projects {
             let projectURL = URL(fileURLWithPath: project.path)
-
             let agyMcpFile = projectURL.appendingPathComponent(".agents/plugins/agy-manager/mcp_config.json")
             extractServers(from: agyMcpFile, into: &masterServers, didAdd: &didAdd)
 
-            // Scan direct .agents/mcp_config.json
             let directMcpFile = projectURL.appendingPathComponent(".agents/mcp_config.json")
             extractServers(from: directMcpFile, into: &masterServers, didAdd: &didAdd)
         }
@@ -332,8 +462,8 @@ public actor VaultService {
         return (updatedList, newGlobalIds)
     }
 
-    /// Brings what was added directly in Claude Code or Antigravity into the Vault, so the next sync
-    /// spreads it to both instead of deleting it. The Manager keeps being the only writer of both configs.
+    /// Brings what was added or edited directly in Claude Code or Antigravity into the Vault,
+    /// so the next sync spreads it cleanly instead of clobbering user edits.
     public func adoptExternalChanges(
         projects: [ProjectProfile],
         ignoredServerIds: Set<String> = [],
@@ -343,19 +473,70 @@ public actor VaultService {
         var master = Dictionary(uniqueKeysWithValues: loadServers().map { ($0.id, $0) })
         var selection = loadGlobalSelection()
         var updatedProjects = projects
-        // A server turned off in Antigravity is still listed in Claude until the sync, so Claude must not revive it.
-        let enabledBefore = selection.enabledMCPServerIds
 
-        func addToCatalog(_ id: String, _ raw: [String: Any]) {
-            guard PathConstants.isSafeResourceId(id), master[id] == nil else { return }
-            master[id] = MCPServerDefinition(id: id, config: antigravityConfig(from: raw))
-            result.serverIds.insert(id)
+        // Never overwrite a corrupt Vault automatically via background external adoption.
+        guard !corruptDomains.contains("servers") && !corruptDomains.contains("global_selection") else {
+            PersistentLogger.shared.warning("Skipping external adoption while Vault files have unresolved decode errors.", category: "vault")
+            return result
         }
 
-        // 1. Antigravity: the Manager writes this file, so a toggle that differs from the selection was made there.
+        // A server turned off in Antigravity is still listed in Claude until the sync, so Claude must not revive it.
+        let enabledBefore = selection.enabledMCPServerIds
+        let vaultMCPMtime = modificationDate(of: PathConstants.vaultMCPFile)
+        let agyMCPMtime = modificationDate(of: PathConstants.globalMCPConfigFile)
+
+        func addOrUpdateServer(
+            _ id: String,
+            raw: [String: Any],
+            preserveURLKey: Bool,
+            sourceMtime: Date?,
+            allowUpdate: Bool
+        ) {
+            guard PathConstants.isSafeResourceId(id) else { return }
+            if master[id] == nil {
+                master[id] = MCPServerDefinition(id: id, config: antigravityConfig(from: raw, preserveURLKey: preserveURLKey))
+                result.serverIds.insert(id)
+                return
+            }
+            guard allowUpdate,
+                  let existing = master[id],
+                  let sourceMtime,
+                  let vaultMCPMtime,
+                  sourceMtime > vaultMCPMtime else {
+                return
+            }
+
+            var incoming = antigravityConfig(from: raw, preserveURLKey: preserveURLKey)
+            // Keep existing URL key choice ("url" vs "serverUrl") when adopting from Claude so identical URLs don't cause churn
+            if !preserveURLKey,
+               existing.config["url"] != nil,
+               existing.config["serverUrl"] == nil,
+               let movedURL = incoming.removeValue(forKey: "serverUrl") {
+                incoming["url"] = movedURL
+            }
+            // If Claude uses headersHelper, don't erase Vault static headers on external edit adoption
+            if raw["headersHelper"] != nil, incoming["headers"] == nil, let existingHeaders = existing.config["headers"] {
+                incoming["headers"] = existingHeaders
+            }
+
+            if incoming != existing.config {
+                var updated = existing
+                updated.config = incoming
+                master[id] = updated
+                result.serverIds.insert(id)
+            }
+        }
+
+        var updatedFromAntigravityIds: Set<String> = []
+
+        // 1. Antigravity: the Manager writes this file, so toggles and newer edits were made there.
         for (id, raw) in mcpServers(in: readJSONObject(at: PathConstants.globalMCPConfigFile)) where PathConstants.isSafeResourceId(id) && !ignoredServerIds.contains(id) {
-            addToCatalog(id, raw)
-            let isEnabled = !((raw["disabled"] as? Bool) ?? false)
+            let previousConfig = master[id]?.config
+            addOrUpdateServer(id, raw: raw, preserveURLKey: true, sourceMtime: agyMCPMtime, allowUpdate: true)
+            if master[id]?.config != previousConfig {
+                updatedFromAntigravityIds.insert(id)
+            }
+            let isEnabled = !Self.isDisabledFlag(raw["disabled"])
             guard isEnabled != selection.enabledMCPServerIds.contains(id) else { continue }
             if isEnabled {
                 selection.enabledMCPServerIds.insert(id)
@@ -367,9 +548,16 @@ public actor VaultService {
 
         // 2. Claude Code: `claude mcp add` writes to user scope, or to the project entry by default.
         for configFile in PathConstants.allClaudeConfigFiles {
+            let claudeMtime = modificationDate(of: configFile)
+            let claudeIsNewerThanAgy: Bool = {
+                guard let claudeMtime else { return false }
+                if let agyMCPMtime { return claudeMtime >= agyMCPMtime }
+                return true
+            }()
             let root = readJSONObject(at: configFile)
             for (id, raw) in mcpServers(in: root) where PathConstants.isSafeResourceId(id) && !ignoredServerIds.contains(id) {
-                addToCatalog(id, raw)
+                let canUpdate = claudeIsNewerThanAgy || !updatedFromAntigravityIds.contains(id)
+                addOrUpdateServer(id, raw: raw, preserveURLKey: false, sourceMtime: claudeMtime, allowUpdate: canUpdate)
                 if !enabledBefore.contains(id), selection.enabledMCPServerIds.insert(id).inserted {
                     result.serverIds.insert(id)
                 }
@@ -379,7 +567,8 @@ public actor VaultService {
             for index in updatedProjects.indices {
                 let projectServers = mcpServers(in: claudeProjects[updatedProjects[index].path] ?? [:])
                 for (id, raw) in projectServers where PathConstants.isSafeResourceId(id) && !ignoredServerIds.contains(id) {
-                    addToCatalog(id, raw)
+                    let canUpdate = claudeIsNewerThanAgy || !updatedFromAntigravityIds.contains(id)
+                    addOrUpdateServer(id, raw: raw, preserveURLKey: false, sourceMtime: claudeMtime, allowUpdate: canUpdate)
                     if updatedProjects[index].enabledMCPServerIds.insert(id).inserted {
                         result.projectIds.insert(updatedProjects[index].id)
                     }
@@ -387,9 +576,13 @@ public actor VaultService {
             }
         }
 
-        // 3. Skills created in either agent move to the Vault; the sync links them back into both.
+        // 3. Skills created in Claude Code, Antigravity, or ~/.agents/skills move to the Vault.
         let now = Date()
-        for directory in [PathConstants.claudeGlobalSkillsDirectory, PathConstants.globalSkillsDirectory] {
+        for directory in [
+            PathConstants.claudeGlobalSkillsDirectory,
+            PathConstants.globalSkillsDirectory,
+            PathConstants.agentsGlobalSkillsDirectory
+        ] {
             let items = (try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
             for item in items where item.lastPathComponent != "synced" && !item.lastPathComponent.hasPrefix(".") {
                 let skillId = item.lastPathComponent
@@ -399,39 +592,70 @@ public actor VaultService {
                 guard (try? fm.destinationOfSymbolicLink(atPath: item.path)) == nil,
                       !fm.fileExists(atPath: vaultURL.path),
                       let modified = (try? fm.attributesOfItem(atPath: skillFile.path))?[.modificationDate] as? Date,
-                      now.timeIntervalSince(modified) >= minimumSkillAge else { continue } // the agent may still be writing it
-                if (try? fm.moveItem(at: item, to: vaultURL)) != nil {
+                      now.timeIntervalSince(modified) >= minimumSkillAge else { continue }
+                try? fm.createDirectory(at: PathConstants.vaultSkillsDirectory, withIntermediateDirectories: true)
+                do {
+                    try fm.moveItem(at: item, to: vaultURL)
                     selection.enabledSkillIds.insert(skillId)
                     result.skillIds.insert(skillId)
+                } catch {
+                    PersistentLogger.shared.error("Failed to adopt skill '\(skillId)' from \(directory.path): \(error.localizedDescription)", category: "vault")
                 }
             }
         }
 
-        // 4. Plugins installed in Antigravity (~/.gemini/config/plugins): adopt into Vault and enable globally.
-        // Marketplace-managed plugins are copied (never moved) so Antigravity keeps owning its install directory.
-        let marketplacePluginIds = PluginScannerService.marketplaceInstalledPluginIds()
+        // 4. Plugins installed in Antigravity (~/.gemini/config/plugins): adopt into Vault and refresh stale Marketplace copies.
+        let marketplaceStates = PluginScannerService.marketplacePluginEnabledStates()
+        let marketplacePluginIds = Set(marketplaceStates.keys)
         let globalPluginItems = (try? fm.contentsOfDirectory(at: PathConstants.globalPluginsDirectory, includingPropertiesForKeys: [.isDirectoryKey], options: [])) ?? []
         for item in globalPluginItems where item.lastPathComponent != "agy-manager" && !item.lastPathComponent.hasPrefix(".") {
             let pluginId = item.lastPathComponent
             guard PathConstants.isSafeResourceId(pluginId) else { continue }
             var isDir: ObjCBool = false
             guard fm.fileExists(atPath: item.path, isDirectory: &isDir), isDir.boolValue else { continue }
+            guard (try? fm.destinationOfSymbolicLink(atPath: item.path)) == nil else { continue }
+
             let vaultURL = PathConstants.vaultPluginsDirectory.appendingPathComponent(pluginId, isDirectory: true)
-            guard (try? fm.destinationOfSymbolicLink(atPath: item.path)) == nil,
-                  !fm.fileExists(atPath: vaultURL.path) else { continue }
+            let isMarketplace = marketplacePluginIds.contains(pluginId)
+
+            if fm.fileExists(atPath: vaultURL.path) {
+                // Refresh Vault copy when Antigravity auto-updates a Marketplace plugin on disk.
+                if isMarketplace && shouldRefreshMarketplaceVaultCopy(liveURL: item, vaultURL: vaultURL) {
+                    if refreshVaultPluginCopy(from: item, to: vaultURL) {
+                        result.pluginIds.insert(pluginId)
+                    }
+                }
+                continue
+            }
+
             let manifestURL = item.appendingPathComponent("plugin.json")
             let ageAnchorPath = fm.fileExists(atPath: manifestURL.path) ? manifestURL.path : item.path
             guard let modified = (try? fm.attributesOfItem(atPath: ageAnchorPath))?[.modificationDate] as? Date,
                   now.timeIntervalSince(modified) >= minimumSkillAge else { continue }
             try? fm.createDirectory(at: PathConstants.vaultPluginsDirectory, withIntermediateDirectories: true)
+
             let adoptedToVault: Bool
-            if marketplacePluginIds.contains(pluginId) {
-                adoptedToVault = (try? fm.copyItem(at: item, to: vaultURL)) != nil
+            if isMarketplace {
+                do {
+                    try fm.copyItem(at: item, to: vaultURL)
+                    adoptedToVault = true
+                } catch {
+                    PersistentLogger.shared.error("Failed to copy Marketplace plugin '\(pluginId)' to Vault: \(error.localizedDescription)", category: "vault")
+                    adoptedToVault = false
+                }
             } else {
-                adoptedToVault = (try? fm.moveItem(at: item, to: vaultURL)) != nil
+                do {
+                    try fm.moveItem(at: item, to: vaultURL)
+                    adoptedToVault = true
+                } catch {
+                    PersistentLogger.shared.error("Failed to adopt local plugin '\(pluginId)' to Vault: \(error.localizedDescription)", category: "vault")
+                    adoptedToVault = false
+                }
             }
             if adoptedToVault {
-                selection.enabledPluginIds.insert(pluginId)
+                if marketplaceStates[pluginId] != false {
+                    selection.enabledPluginIds.insert(pluginId)
+                }
                 result.pluginIds.insert(pluginId)
             }
         }
@@ -443,6 +667,72 @@ public actor VaultService {
             saveProjects(updatedProjects)
         }
         return result
+    }
+
+    private func shouldRefreshMarketplaceVaultCopy(liveURL: URL, vaultURL: URL) -> Bool {
+        let liveManifest = PluginScannerService.readPluginManifest(in: liveURL)
+        let vaultManifest = PluginScannerService.readPluginManifest(in: vaultURL)
+        if let liveVer = (liveManifest?["version"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !liveVer.isEmpty {
+            let vaultVer = (vaultManifest?["version"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if liveVer != vaultVer {
+                return true
+            }
+        }
+        let liveLatest = newestModificationDate(in: liveURL)
+        let vaultLatest = newestModificationDate(in: vaultURL)
+        if let liveLatest, let vaultLatest, liveLatest > vaultLatest {
+            return SyncEngine.computeDirectoryFingerprint(at: liveURL) != SyncEngine.computeDirectoryFingerprint(at: vaultURL)
+        }
+        return false
+    }
+
+    private func newestModificationDate(in directory: URL) -> Date? {
+        var latest = modificationDate(of: directory)
+        if let enumerator = fm.enumerator(
+            at: directory,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) {
+            for case let url as URL in enumerator {
+                if let mtime = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate {
+                    if latest == nil || mtime > latest! {
+                        latest = mtime
+                    }
+                }
+            }
+        }
+        return latest
+    }
+
+    private func refreshVaultPluginCopy(from liveURL: URL, to vaultURL: URL) -> Bool {
+        let parent = vaultURL.deletingLastPathComponent()
+        let staging = parent.appendingPathComponent(".agymg_refresh_\(UUID().uuidString)", isDirectory: true)
+        do {
+            try fm.createDirectory(at: parent, withIntermediateDirectories: true)
+            try fm.copyItem(at: liveURL, to: staging)
+            if fm.fileExists(atPath: vaultURL.path) {
+                do {
+                    _ = try fm.replaceItemAt(vaultURL, withItemAt: staging, backupItemName: nil, options: [])
+                } catch {
+                    try fm.removeItem(at: vaultURL)
+                    try fm.moveItem(at: staging, to: vaultURL)
+                }
+            } else {
+                try fm.moveItem(at: staging, to: vaultURL)
+            }
+            PersistentLogger.shared.info("Refreshed Vault copy of Marketplace plugin '\(vaultURL.lastPathComponent)'", category: "vault")
+            return true
+        } catch {
+            try? fm.removeItem(at: staging)
+            PersistentLogger.shared.error("Failed to refresh Vault copy for plugin '\(vaultURL.lastPathComponent)': \(error.localizedDescription)", category: "vault")
+            return false
+        }
+    }
+
+    private func modificationDate(of url: URL) -> Date? {
+        let resolved = url.resolvingSymlinksInPath()
+        return (try? fm.attributesOfItem(atPath: resolved.path))?[.modificationDate] as? Date
     }
 
     private func readJSONObject(at url: URL) -> [String: Any] {
@@ -457,13 +747,26 @@ public actor VaultService {
         container["mcpServers"] as? [String: [String: Any]] ?? [:]
     }
 
-    /// Inverse of SyncEngine.convertToClaudeMCPConfig, so the Vault keeps a single (Antigravity) format.
-    private func antigravityConfig(from raw: [String: Any]) -> [String: JSONValue] {
+    /// Normalizes raw MCP server dictionaries for Vault storage:
+    /// - Strips `"disabled"` (including leaked integer `0`/`1`) and `"headersHelper"`.
+    /// - Strips default `"type"` (`"http"`, `"stdio"`), while **preserving `"type": "sse"`**.
+    /// - Preserves `"url"` for Antigravity 2.40 Streamable HTTP when `preserveURLKey == true`,
+    ///   or maps `"url"` -> `"serverUrl"` when converting from Claude Code (`preserveURLKey == false`).
+    private func antigravityConfig(from raw: [String: Any], preserveURLKey: Bool = false) -> [String: JSONValue] {
         var config = raw
-        for key in ["type", "headersHelper", "disabled"] {
-            config.removeValue(forKey: key)
+        config.removeValue(forKey: "headersHelper")
+        config.removeValue(forKey: "disabled")
+
+        if let rawType = config["type"] as? String {
+            let lowerType = rawType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if lowerType == "http" || lowerType == "stdio" {
+                config.removeValue(forKey: "type")
+            } else if lowerType == "sse" {
+                config["type"] = "sse"
+            }
         }
-        if let url = config.removeValue(forKey: "url") {
+
+        if !preserveURLKey, config["serverUrl"] == nil, let url = config.removeValue(forKey: "url") {
             config["serverUrl"] = url
         }
         return config.mapValues { JSONValue(any: $0) }
@@ -477,7 +780,7 @@ public actor VaultService {
         }
         for (id, rawValue) in servers where PathConstants.isSafeResourceId(id) {
             if let rawDict = rawValue as? [String: Any] {
-                let jsonDict = rawDict.mapValues { JSONValue(any: $0) }
+                let jsonDict = antigravityConfig(from: rawDict, preserveURLKey: true)
                 if var existing = masterServers[id] {
                     if mergeMissingCredentials(from: jsonDict, into: &existing.config) {
                         masterServers[id] = existing
@@ -518,27 +821,46 @@ public actor VaultService {
         return anyChanged
     }
 
-    private func ensureVaultDirectoryPermissions() {
+    private func ensureVaultDirectoryPermissions() throws {
         let vaultDir = PathConstants.vaultDirectory
         if !fm.fileExists(atPath: vaultDir.path) {
-            try? fm.createDirectory(at: vaultDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            try fm.createDirectory(at: vaultDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         }
         _ = Darwin.chmod(vaultDir.path, 0o700)
     }
 
     public func saveServers(_ servers: [MCPServerDefinition]) {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         do {
-            let data = try encoder.encode(servers)
-            ensureVaultDirectoryPermissions()
-            try PathConstants.writeSecureData(data, to: PathConstants.vaultMCPFile, permissions: 0o600)
+            try saveServersThrowing(servers, allowEmptyOverwrite: false)
         } catch {
-            if !PathConstants.isRunningUnderTests {
-                print("VaultService error saving servers: \(error)")
-            }
+            lastWriteError = error.localizedDescription
+            PersistentLogger.shared.error("VaultService error saving servers: \(error.localizedDescription)", category: "vault")
         }
     }
+
+    public func saveServersThrowing(_ servers: [MCPServerDefinition], allowEmptyOverwrite: Bool = false) throws {
+        let fileURL = PathConstants.vaultMCPFile
+        let sanitized = servers.map { server -> MCPServerDefinition in
+            var copy = server
+            copy.config = Self.sanitizeMCPConfig(copy.config)
+            return copy
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        let data = try encoder.encode(sanitized)
+
+        try ensureVaultDirectoryPermissions()
+        try FileLock.withFileLock(at: fileURL) {
+            if sanitized.isEmpty && !allowEmptyOverwrite && (corruptDomains.contains("servers") || isExistingFileCorrupt(at: fileURL, as: [MCPServerDefinition].self)) {
+                throw VaultPersistenceError.refusedEmptyOverwriteOfCorruptVault(domain: "servers", fileURL: fileURL)
+            }
+            try PathConstants.writeSecureData(data, to: fileURL, permissions: 0o600)
+        }
+        corruptDomains.remove("servers")
+        lastWriteError = nil
+    }
+
+    // MARK: - Projects
 
     public func loadProjects() -> [ProjectProfile] {
         guard ProjectFolderAccessManager.shared.isAuthorized else {
@@ -548,9 +870,23 @@ public actor VaultService {
         let authorizedDir = ProjectFolderAccessManager.shared.authorizedDirectoryURL
         let discovered = scanner.discoverProjects(in: authorizedDir, scanDefaultWhenNil: false)
 
-        guard let data = try? Data(contentsOf: PathConstants.vaultProjectsFile),
-              let savedList = try? JSONDecoder().decode([ProjectProfile].self, from: data) else {
+        let fileURL = PathConstants.vaultProjectsFile
+        guard fm.fileExists(atPath: fileURL.path) else {
+            corruptDomains.remove("projects")
             saveProjects(discovered)
+            return discovered
+        }
+
+        let savedList: [ProjectProfile]
+        do {
+            savedList = try FileLock.withFileLock(at: fileURL, shared: true) {
+                let data = try Data(contentsOf: fileURL)
+                return try JSONDecoder().decode([ProjectProfile].self, from: data)
+            }
+            corruptDomains.remove("projects")
+        } catch {
+            // Preserve the corrupt projects.json and DO NOT overwrite it with discovered defaults!
+            preserveCorruptFile(at: fileURL, domain: "projects", error: error)
             return discovered
         }
 
@@ -560,7 +896,7 @@ public actor VaultService {
             if isArchivedOrExcludedProject(saved, rootPrefix: authorizedDir?.path) {
                 continue
             }
-            if FileManager.default.fileExists(atPath: saved.path) {
+            if fm.fileExists(atPath: saved.path) {
                 let leaf = URL(fileURLWithPath: saved.path).lastPathComponent
                 if ProjectScannerService.isIgnoredFolderName(leaf) {
                     let savedURL = URL(fileURLWithPath: saved.path, isDirectory: true)
@@ -569,8 +905,16 @@ public actor VaultService {
                         continue
                     }
                 }
+                var present = saved
+                present.isMissingOnDisk = false
                 let canonicalKey = URL(fileURLWithPath: saved.path).resolvingSymlinksInPath().path
-                mergedByCanonicalPath[canonicalKey] = saved
+                mergedByCanonicalPath[canonicalKey] = present
+            } else {
+                // Temporarily missing / unmounted project folder: keep in projects.json with isMissingOnDisk = true.
+                var missing = saved
+                missing.isMissingOnDisk = true
+                let canonicalKey = SyncEngine.resolveEvenIfMissing(URL(fileURLWithPath: saved.path))
+                mergedByCanonicalPath[canonicalKey] = missing
             }
         }
 
@@ -578,6 +922,7 @@ public actor VaultService {
             let canonicalKey = URL(fileURLWithPath: disc.path).resolvingSymlinksInPath().path
             if let existing = mergedByCanonicalPath[canonicalKey] {
                 var updated = existing
+                updated.isMissingOnDisk = false
                 updated.enabledMCPServerIds.formUnion(disc.enabledMCPServerIds)
                 updated.enabledSkillIds.formUnion(disc.enabledSkillIds)
                 updated.enabledPluginIds.formUnion(disc.enabledPluginIds)
@@ -593,34 +938,85 @@ public actor VaultService {
     }
 
     public func saveProjects(_ projects: [ProjectProfile]) {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        if let data = try? encoder.encode(projects) {
-            ensureVaultDirectoryPermissions()
-            try? PathConstants.writeSecureData(data, to: PathConstants.vaultProjectsFile, permissions: 0o600)
+        do {
+            try saveProjectsThrowing(projects, allowEmptyOverwrite: false)
+        } catch {
+            lastWriteError = error.localizedDescription
+            PersistentLogger.shared.error("VaultService error saving projects: \(error.localizedDescription)", category: "vault")
         }
     }
 
+    public func saveProjectsThrowing(_ projects: [ProjectProfile], allowEmptyOverwrite: Bool = false) throws {
+        let fileURL = PathConstants.vaultProjectsFile
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        let data = try encoder.encode(projects)
+
+        try ensureVaultDirectoryPermissions()
+        try FileLock.withFileLock(at: fileURL) {
+            if projects.isEmpty && !allowEmptyOverwrite && (corruptDomains.contains("projects") || isExistingFileCorrupt(at: fileURL, as: [ProjectProfile].self)) {
+                throw VaultPersistenceError.refusedEmptyOverwriteOfCorruptVault(domain: "projects", fileURL: fileURL)
+            }
+            try PathConstants.writeSecureData(data, to: fileURL, permissions: 0o600)
+        }
+        corruptDomains.remove("projects")
+        lastWriteError = nil
+    }
+
+    // MARK: - Global Selection
+
     public func loadGlobalSelection() -> GlobalSelection {
-        guard let data = try? Data(contentsOf: PathConstants.vaultGlobalConfigFile),
-              let selection = try? JSONDecoder().decode(GlobalSelection.self, from: data) else {
+        let fileURL = PathConstants.vaultGlobalConfigFile
+        guard fm.fileExists(atPath: fileURL.path) else {
+            corruptDomains.remove("global_selection")
             return GlobalSelection()
         }
-        return selection
+
+        do {
+            let selection: GlobalSelection = try FileLock.withFileLock(at: fileURL, shared: true) {
+                let data = try Data(contentsOf: fileURL)
+                return try JSONDecoder().decode(GlobalSelection.self, from: data)
+            }
+            corruptDomains.remove("global_selection")
+            return selection
+        } catch {
+            preserveCorruptFile(at: fileURL, domain: "global_selection", error: error)
+            return GlobalSelection()
+        }
     }
 
     public func saveGlobalSelection(_ selection: GlobalSelection) {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        if let data = try? encoder.encode(selection) {
-            ensureVaultDirectoryPermissions()
-            try? PathConstants.writeSecureData(data, to: PathConstants.vaultGlobalConfigFile, permissions: 0o600)
+        do {
+            try saveGlobalSelectionThrowing(selection, allowEmptyOverwrite: false)
+        } catch {
+            lastWriteError = error.localizedDescription
+            PersistentLogger.shared.error("VaultService error saving global selection: \(error.localizedDescription)", category: "vault")
         }
     }
+
+    public func saveGlobalSelectionThrowing(_ selection: GlobalSelection, allowEmptyOverwrite: Bool = false) throws {
+        let fileURL = PathConstants.vaultGlobalConfigFile
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        let data = try encoder.encode(selection)
+
+        try ensureVaultDirectoryPermissions()
+        try FileLock.withFileLock(at: fileURL) {
+            if selection.isEmpty && !allowEmptyOverwrite && (corruptDomains.contains("global_selection") || isExistingFileCorrupt(at: fileURL, as: GlobalSelection.self)) {
+                throw VaultPersistenceError.refusedEmptyOverwriteOfCorruptVault(domain: "global_selection", fileURL: fileURL)
+            }
+            try PathConstants.writeSecureData(data, to: fileURL, permissions: 0o600)
+        }
+        corruptDomains.remove("global_selection")
+        lastWriteError = nil
+    }
+
+    // MARK: - Deletions
 
     public func deleteServer(id: String) {
         guard PathConstants.isSafeResourceId(id) else { return }
         var servers = loadServers()
+        guard !corruptDomains.contains("servers") else { return }
         servers.removeAll { $0.id == id }
         saveServers(servers)
     }
@@ -629,7 +1025,11 @@ public actor VaultService {
         guard PathConstants.isSafeResourceId(id) else { return }
         let vaultSkillURL = PathConstants.vaultSkillsDirectory.appendingPathComponent(id)
         if fm.fileExists(atPath: vaultSkillURL.path) {
-            try? fm.removeItem(at: vaultSkillURL)
+            do {
+                try fm.removeItem(at: vaultSkillURL)
+            } catch {
+                PersistentLogger.shared.error("Failed to delete vault skill '\(id)': \(error.localizedDescription)", category: "vault")
+            }
         }
     }
 
@@ -637,9 +1037,15 @@ public actor VaultService {
         guard PathConstants.isSafeResourceId(id) else { return }
         let vaultPluginURL = PathConstants.vaultPluginsDirectory.appendingPathComponent(id)
         if fm.fileExists(atPath: vaultPluginURL.path) {
-            try? fm.removeItem(at: vaultPluginURL)
+            do {
+                try fm.removeItem(at: vaultPluginURL)
+            } catch {
+                PersistentLogger.shared.error("Failed to delete vault plugin '\(id)': \(error.localizedDescription)", category: "vault")
+            }
         }
     }
+
+    // MARK: - Non-TCC / Unconditional Project Loading
 
     public func loadSavedProjectsWithoutTCC(allowingCWD cwd: String? = nil) -> [ProjectProfile] {
         var discovered: [ProjectProfile] = []
@@ -648,8 +1054,19 @@ public actor VaultService {
             discovered = scanner.discoverProjects(in: PathConstants.defaultProjectsDirectory)
         }
 
-        guard let data = try? Data(contentsOf: PathConstants.vaultProjectsFile),
-              let savedList = try? JSONDecoder().decode([ProjectProfile].self, from: data) else {
+        let fileURL = PathConstants.vaultProjectsFile
+        guard fm.fileExists(atPath: fileURL.path) else {
+            return discovered
+        }
+
+        let savedList: [ProjectProfile]
+        do {
+            savedList = try FileLock.withFileLock(at: fileURL, shared: true) {
+                let data = try Data(contentsOf: fileURL)
+                return try JSONDecoder().decode([ProjectProfile].self, from: data)
+            }
+        } catch {
+            preserveCorruptFile(at: fileURL, domain: "projects", error: error)
             return discovered
         }
 
@@ -670,9 +1087,17 @@ public actor VaultService {
                 continue
             }
             if canSafelyStat(saved.path) {
-                guard fm.fileExists(atPath: saved.path) else { continue }
-                let key = URL(fileURLWithPath: saved.path).resolvingSymlinksInPath().path
-                mergedByCanonicalPath[key] = saved
+                if fm.fileExists(atPath: saved.path) {
+                    var present = saved
+                    present.isMissingOnDisk = false
+                    let key = URL(fileURLWithPath: saved.path).resolvingSymlinksInPath().path
+                    mergedByCanonicalPath[key] = present
+                } else {
+                    var missing = saved
+                    missing.isMissingOnDisk = true
+                    let key = SyncEngine.resolveEvenIfMissing(URL(fileURLWithPath: saved.path))
+                    mergedByCanonicalPath[key] = missing
+                }
             } else {
                 let key = URL(fileURLWithPath: saved.path).standardizedFileURL.path
                 mergedByCanonicalPath[key] = saved
@@ -682,6 +1107,7 @@ public actor VaultService {
         for disc in discovered {
             let key = URL(fileURLWithPath: disc.path).resolvingSymlinksInPath().path
             if var existing = mergedByCanonicalPath[key] {
+                existing.isMissingOnDisk = false
                 existing.enabledMCPServerIds.formUnion(disc.enabledMCPServerIds)
                 existing.enabledSkillIds.formUnion(disc.enabledSkillIds)
                 existing.enabledPluginIds.formUnion(disc.enabledPluginIds)
@@ -705,8 +1131,19 @@ public actor VaultService {
         let scanRoot = ProjectFolderAccessManager.shared.authorizedDirectoryURL ?? defaultDir
         let discovered = shouldScanDefault ? scanner.discoverProjects(in: scanRoot, scanDefaultWhenNil: false) : []
 
-        guard let data = try? Data(contentsOf: PathConstants.vaultProjectsFile),
-              let savedList = try? JSONDecoder().decode([ProjectProfile].self, from: data) else {
+        let fileURL = PathConstants.vaultProjectsFile
+        guard fm.fileExists(atPath: fileURL.path) else {
+            return discovered
+        }
+
+        let savedList: [ProjectProfile]
+        do {
+            savedList = try FileLock.withFileLock(at: fileURL, shared: true) {
+                let data = try Data(contentsOf: fileURL)
+                return try JSONDecoder().decode([ProjectProfile].self, from: data)
+            }
+        } catch {
+            preserveCorruptFile(at: fileURL, domain: "projects", error: error)
             return discovered
         }
 
@@ -716,9 +1153,17 @@ public actor VaultService {
                 continue
             }
             if !PathConstants.isTCCProtectedPath(saved.path) || ProjectFolderAccessManager.shared.isAuthorized {
-                guard fm.fileExists(atPath: saved.path) else { continue }
-                let key = URL(fileURLWithPath: saved.path).resolvingSymlinksInPath().path
-                mergedByCanonicalPath[key] = saved
+                if fm.fileExists(atPath: saved.path) {
+                    var present = saved
+                    present.isMissingOnDisk = false
+                    let key = URL(fileURLWithPath: saved.path).resolvingSymlinksInPath().path
+                    mergedByCanonicalPath[key] = present
+                } else {
+                    var missing = saved
+                    missing.isMissingOnDisk = true
+                    let key = SyncEngine.resolveEvenIfMissing(URL(fileURLWithPath: saved.path))
+                    mergedByCanonicalPath[key] = missing
+                }
             } else {
                 let key = URL(fileURLWithPath: saved.path).standardizedFileURL.path
                 mergedByCanonicalPath[key] = saved
@@ -728,6 +1173,7 @@ public actor VaultService {
         for disc in discovered {
             let key = URL(fileURLWithPath: disc.path).resolvingSymlinksInPath().path
             if var existing = mergedByCanonicalPath[key] {
+                existing.isMissingOnDisk = false
                 existing.enabledMCPServerIds.formUnion(disc.enabledMCPServerIds)
                 existing.enabledSkillIds.formUnion(disc.enabledSkillIds)
                 existing.enabledPluginIds.formUnion(disc.enabledPluginIds)
@@ -748,22 +1194,39 @@ public actor VaultService {
         return lowerName.contains("_archive") || lowerName.contains("_backups")
     }
 
+    // MARK: - Active Context
+
     public func saveActiveContext(_ context: ActiveWorkspaceContext) {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         encoder.dateEncodingStrategy = .iso8601
-        ensureVaultDirectoryPermissions()
-        if let data = try? encoder.encode(context) {
-            try? PathConstants.writeSecureData(data, to: PathConstants.activeContextFile, permissions: 0o600)
+        do {
+            let data = try encoder.encode(context)
+            try ensureVaultDirectoryPermissions()
+            try FileLock.withFileLock(at: PathConstants.activeContextFile) {
+                try PathConstants.writeSecureData(data, to: PathConstants.activeContextFile, permissions: 0o600)
+            }
+        } catch {
+            lastWriteError = error.localizedDescription
+            PersistentLogger.shared.error("VaultService error saving active context: \(error.localizedDescription)", category: "vault")
         }
     }
 
     public func loadActiveContext() -> ActiveWorkspaceContext? {
-        guard let data = try? Data(contentsOf: PathConstants.activeContextFile) else {
+        let fileURL = PathConstants.activeContextFile
+        guard fm.fileExists(atPath: fileURL.path) else {
             return nil
         }
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        return try? decoder.decode(ActiveWorkspaceContext.self, from: data)
+        do {
+            return try FileLock.withFileLock(at: fileURL, shared: true) {
+                let data = try Data(contentsOf: fileURL)
+                let decoder = JSONDecoder()
+                decoder.dateDecodingStrategy = .iso8601
+                return try decoder.decode(ActiveWorkspaceContext.self, from: data)
+            }
+        } catch {
+            PersistentLogger.shared.warning("VaultService failed to decode active_context.json: \(error.localizedDescription)", category: "vault")
+            return nil
+        }
     }
 }

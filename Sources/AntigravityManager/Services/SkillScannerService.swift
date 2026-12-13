@@ -19,6 +19,11 @@ public struct SkillScannerService: Sendable {
         return scanDirectory(builtinDir, defaultOrigin: .builtin)
     }
 
+    public func scanAgentsGlobalSkills() -> [SkillDefinition] {
+        let agentsDir = PathConstants.agentsGlobalSkillsDirectory
+        return scanDirectory(agentsDir, defaultOrigin: .vault)
+    }
+
     public func scanProjectLocalSkills(projectPath: String) -> [SkillDefinition] {
         let skillsDir = URL(fileURLWithPath: projectPath).appendingPathComponent(".agents/skills", isDirectory: true)
         return scanDirectory(skillsDir, defaultOrigin: .projectLocal, excludeSymlinksAndVault: true)
@@ -49,6 +54,7 @@ public struct SkillScannerService: Sendable {
         var results: [SkillDefinition] = []
         let vaultResolved = PathConstants.vaultSkillsDirectory.resolvingSymlinksInPath().path
         let globalResolved = PathConstants.globalSkillsDirectory.resolvingSymlinksInPath().path
+        let agentsGlobalResolved = PathConstants.agentsGlobalSkillsDirectory.resolvingSymlinksInPath().path
 
         for folderURL in enumerator where !folderURL.lastPathComponent.hasPrefix(".") {
             if excludeSymlinksAndVault {
@@ -70,7 +76,9 @@ public struct SkillScannerService: Sendable {
                 }
 
                 let resolved = folderURL.resolvingSymlinksInPath().path
-                if resolved.hasPrefix(vaultResolved) || resolved.hasPrefix(globalResolved) {
+                if resolved.hasPrefix(vaultResolved)
+                    || resolved.hasPrefix(globalResolved)
+                    || resolved.hasPrefix(agentsGlobalResolved) {
                     continue
                 }
             }

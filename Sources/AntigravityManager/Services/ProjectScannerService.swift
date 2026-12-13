@@ -149,10 +149,18 @@ public struct ProjectScannerService: Sendable {
             }
 
             let skillsDir = projectURL.appendingPathComponent(".agents/skills", isDirectory: true)
-            if let skillFolders = try? fm.contentsOfDirectory(at: skillsDir, includingPropertiesForKeys: nil) {
+            if let skillFolders = try? fm.contentsOfDirectory(at: skillsDir, includingPropertiesForKeys: [.isSymbolicLinkKey], options: []) {
                 for skillFolder in skillFolders where !skillFolder.lastPathComponent.hasPrefix(".") {
                     let skillName = skillFolder.lastPathComponent
-                    discovered[i].enabledSkillIds.insert(skillName)
+                    guard PathConstants.isSafeResourceId(skillName) else { continue }
+                    // Only count agymg-managed copies or symlinks as Vault-enabled project skills.
+                    // Physical non-managed folders in .agents/skills/ are repo-committed local skills and
+                    // must NOT be resurrected into enabledSkillIds.
+                    let isSymlink = (try? fm.destinationOfSymbolicLink(atPath: skillFolder.path)) != nil
+                        || (try? skillFolder.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == true
+                    if isSymlink || SyncEngine.isManagedCopy(at: skillFolder) {
+                        discovered[i].enabledSkillIds.insert(skillName)
+                    }
                 }
             }
             discovered[i].enabledSkillIds.formUnion(SyncEngine.readManifestSkillIds(at: projectURL))

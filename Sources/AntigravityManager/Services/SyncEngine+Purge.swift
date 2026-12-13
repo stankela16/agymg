@@ -41,29 +41,37 @@ extension SyncEngine {
 
         let globalFile = PathConstants.globalMCPConfigFile
         let canonicalGlobalFile = globalFile.resolvingSymlinksInPath()
-        if let data = try? Data(contentsOf: canonicalGlobalFile),
-           var json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           var servers = json["mcpServers"] as? [String: Any] {
-            servers.removeValue(forKey: id)
-            json["mcpServers"] = servers
-            let updatedData = try JSONSerialization.data(withJSONObject: json, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
-            try PathConstants.writeSecureData(updatedData, to: canonicalGlobalFile, permissions: 0o600)
+        if FileManager.default.fileExists(atPath: canonicalGlobalFile.path) {
+            try FileLock.withFileLock(at: canonicalGlobalFile) {
+                if let data = try? Data(contentsOf: canonicalGlobalFile),
+                   var json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   var servers = json["mcpServers"] as? [String: Any] {
+                    servers.removeValue(forKey: id)
+                    json["mcpServers"] = servers
+                    let updatedData = try JSONSerialization.data(withJSONObject: json, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+                    try PathConstants.writeSecureData(updatedData, to: canonicalGlobalFile, permissions: 0o600)
+                }
+            }
         }
 
         let fm = FileManager.default
         for project in allProjects {
             let mcpFile = URL(fileURLWithPath: project.path).appendingPathComponent(".agents/plugins/agy-manager/mcp_config.json")
-            if let data = try? Data(contentsOf: mcpFile),
-               var json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               var servers = json["mcpServers"] as? [String: Any] {
-                servers.removeValue(forKey: id)
-                if servers.isEmpty {
-                    let pluginDir = URL(fileURLWithPath: project.path).appendingPathComponent(".agents/plugins/agy-manager")
-                    try? fm.removeItem(at: pluginDir)
-                } else {
-                    json["mcpServers"] = servers
-                    let updatedData = try JSONSerialization.data(withJSONObject: json, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
-                    try PathConstants.writeSecureData(updatedData, to: mcpFile, permissions: 0o600)
+            if fm.fileExists(atPath: mcpFile.path) {
+                try FileLock.withFileLock(at: mcpFile) {
+                    if let data = try? Data(contentsOf: mcpFile),
+                       var json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                       var servers = json["mcpServers"] as? [String: Any] {
+                        servers.removeValue(forKey: id)
+                        if servers.isEmpty {
+                            let pluginDir = URL(fileURLWithPath: project.path).appendingPathComponent(".agents/plugins/agy-manager")
+                            try? fm.removeItem(at: pluginDir)
+                        } else {
+                            json["mcpServers"] = servers
+                            let updatedData = try JSONSerialization.data(withJSONObject: json, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+                            try PathConstants.writeSecureData(updatedData, to: mcpFile, permissions: 0o600)
+                        }
+                    }
                 }
             }
         }
@@ -71,34 +79,40 @@ extension SyncEngine {
         // Purge from Claude ~/.claude.json across primary home and all AntigravityProfiles (never deleting ~/.local/share directories)
         for configFile in PathConstants.allClaudeConfigFiles {
             let claudeConfigURL = configFile.resolvingSymlinksInPath()
-            if let data = try? Data(contentsOf: claudeConfigURL),
-               var json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                var changed = false
-                if var globalServers = json["mcpServers"] as? [String: Any],
-                   globalServers.removeValue(forKey: id) != nil {
-                    json["mcpServers"] = globalServers
-                    changed = true
-                }
-                if var projectsDict = json["projects"] as? [String: Any] {
-                    for project in allProjects {
-                        if var projEntry = projectsDict[project.path] as? [String: Any],
-                           var projServers = projEntry["mcpServers"] as? [String: Any],
-                           projServers.removeValue(forKey: id) != nil {
-                            projEntry["mcpServers"] = projServers
-                            projectsDict[project.path] = projEntry
-                            changed = true
+            guard fm.fileExists(atPath: claudeConfigURL.path) else { continue }
+            try FileLock.withFileLock(at: claudeConfigURL) {
+                if let data = try? Data(contentsOf: claudeConfigURL),
+                   var json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                    var changed = false
+                    if var globalServers = json["mcpServers"] as? [String: Any],
+                       globalServers.removeValue(forKey: id) != nil {
+                        json["mcpServers"] = globalServers
+                        changed = true
+                    }
+                    if var projectsDict = json["projects"] as? [String: Any] {
+                        for project in allProjects {
+                            if var projEntry = projectsDict[project.path] as? [String: Any],
+                               var projServers = projEntry["mcpServers"] as? [String: Any],
+                               projServers.removeValue(forKey: id) != nil {
+                                projEntry["mcpServers"] = projServers
+                                projectsDict[project.path] = projEntry
+                                changed = true
+                            }
+                        }
+                        if changed {
+                            json["projects"] = projectsDict
                         }
                     }
                     if changed {
-                        json["projects"] = projectsDict
+                        let updatedData = try JSONSerialization.data(withJSONObject: json, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+                        try PathConstants.writeSecureData(updatedData, to: claudeConfigURL, permissions: 0o600, preserveExistingPermissions: true)
                     }
-                }
-                if changed,
-                   let updatedData = try? JSONSerialization.data(withJSONObject: json, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]) {
-                    try? PathConstants.writeSecureData(updatedData, to: claudeConfigURL, permissions: 0o600, preserveExistingPermissions: true)
                 }
             }
         }
+
+        // Purge from OpenCode if installed
+        try? removeFromOpenCodeConfig(serverIds: [id])
     }
 
     public func purgeSkillCompletely(id: String, allProjects: [ProjectProfile]) {
@@ -113,6 +127,11 @@ extension SyncEngine {
         let claudeGlobalSkillURL = PathConstants.claudeGlobalSkillsDirectory.appendingPathComponent(id)
         if isSymlink(at: claudeGlobalSkillURL) {
             try? fm.removeItem(at: claudeGlobalSkillURL)
+        }
+
+        let agentsGlobalSkillURL = PathConstants.agentsGlobalSkillsDirectory.appendingPathComponent(id)
+        if isSymlink(at: agentsGlobalSkillURL) {
+            try? fm.removeItem(at: agentsGlobalSkillURL)
         }
 
         for project in allProjects {
@@ -142,14 +161,42 @@ extension SyncEngine {
         guard PathConstants.isSafeResourceId(id), id != "agy-manager" else { return }
         let fm = FileManager.default
 
+        // Collect bundled MCP server IDs BEFORE deleting any plugin files so we can purge them from ~/.claude.json & opencode.json.
+        let vaultPluginURL = PathConstants.vaultPluginsDirectory.appendingPathComponent(id, isDirectory: true)
         let globalPluginURL = PathConstants.globalPluginsDirectory.appendingPathComponent(id)
+        var bundledMCPServerIds = PluginScannerService.bundledMCPServerIds(inPluginDirectory: vaultPluginURL)
+        bundledMCPServerIds.formUnion(PluginScannerService.bundledMCPServerIds(inPluginDirectory: globalPluginURL))
+        for project in allProjects {
+            let projPluginDir = URL(fileURLWithPath: project.path).appendingPathComponent(".agents/plugins/\(id)", isDirectory: true)
+            bundledMCPServerIds.formUnion(PluginScannerService.bundledMCPServerIds(inPluginDirectory: projPluginDir))
+        }
+
         if isSymlink(at: globalPluginURL) {
             try? fm.removeItem(at: globalPluginURL)
         }
 
-        let vaultPluginPrefix = PathConstants.vaultPluginsDirectory
-            .appendingPathComponent(id, isDirectory: true)
-            .standardizedFileURL.path + "/"
+        // Disable in Antigravity config.json if registered as a Marketplace plugin
+        for configFile in PathConstants.allAntigravityConfigFiles {
+            let canonicalURL = configFile.resolvingSymlinksInPath()
+            guard fm.fileExists(atPath: canonicalURL.path) else { continue }
+            try? FileLock.withFileLock(at: canonicalURL) {
+                guard let data = try? Data(contentsOf: canonicalURL),
+                      var root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      var pluginsDict = root["plugins"] as? [String: Any],
+                      var metadata = pluginsDict[id] as? [String: Any] else {
+                    return
+                }
+                if metadata["enabled"] as? Bool != false {
+                    metadata["enabled"] = false
+                    pluginsDict[id] = metadata
+                    root["plugins"] = pluginsDict
+                    let updated = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+                    try PathConstants.writeSecureData(updated, to: canonicalURL, permissions: 0o600, preserveExistingPermissions: true)
+                }
+            }
+        }
+
+        let vaultPluginPrefix = vaultPluginURL.standardizedFileURL.path + "/"
 
         if let items = try? fm.contentsOfDirectory(at: PathConstants.claudeGlobalSkillsDirectory, includingPropertiesForKeys: nil) {
             for item in items where isSymlink(at: item) {
@@ -190,6 +237,78 @@ extension SyncEngine {
                 }
             }
             removeGitExcludeEntries(at: projectURL, entries: removedExcludes)
+        }
+
+        // Purge plugin-bundled MCP servers from ~/.claude.json (both global and project scopes) and OpenCode.
+        if !bundledMCPServerIds.isEmpty {
+            let standaloneGlobalActive = enabledStandaloneGlobalMCPServerIds()
+            let globalIdsToRemove = bundledMCPServerIds.subtracting(standaloneGlobalActive)
+
+            var standaloneProjectActiveByPath: [String: Set<String>] = [:]
+            for project in allProjects {
+                let agyMCPFile = URL(fileURLWithPath: project.path)
+                    .appendingPathComponent(".agents/plugins/agy-manager/mcp_config.json")
+                if let data = try? Data(contentsOf: agyMCPFile),
+                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   let servers = json["mcpServers"] as? [String: Any] {
+                    standaloneProjectActiveByPath[project.path] = Set(servers.keys)
+                }
+            }
+
+            for configFile in PathConstants.allClaudeConfigFiles {
+                let claudeConfigURL = configFile.resolvingSymlinksInPath()
+                guard fm.fileExists(atPath: claudeConfigURL.path) else { continue }
+                do {
+                    try FileLock.withFileLock(at: claudeConfigURL) {
+                        guard let data = try? Data(contentsOf: claudeConfigURL),
+                              var root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                            return
+                        }
+                        var changed = false
+                        if var globalServers = root["mcpServers"] as? [String: Any] {
+                            for serverId in globalIdsToRemove where globalServers.removeValue(forKey: serverId) != nil {
+                                changed = true
+                            }
+                            if changed {
+                                root["mcpServers"] = globalServers
+                            }
+                        }
+                        if var projectsDict = root["projects"] as? [String: Any] {
+                            var projectsChanged = false
+                            for project in allProjects {
+                                guard var projEntry = projectsDict[project.path] as? [String: Any],
+                                      var projServers = projEntry["mcpServers"] as? [String: Any] else {
+                                    continue
+                                }
+                                let keepStandalone = standaloneProjectActiveByPath[project.path] ?? []
+                                let projIdsToRemove = bundledMCPServerIds.subtracting(keepStandalone)
+                                var entryChanged = false
+                                for serverId in projIdsToRemove where projServers.removeValue(forKey: serverId) != nil {
+                                    entryChanged = true
+                                }
+                                if entryChanged {
+                                    projEntry["mcpServers"] = projServers
+                                    projectsDict[project.path] = projEntry
+                                    projectsChanged = true
+                                }
+                            }
+                            if projectsChanged {
+                                root["projects"] = projectsDict
+                                changed = true
+                            }
+                        }
+                        guard changed else { return }
+                        let updatedData = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+                        try PathConstants.writeSecureData(updatedData, to: claudeConfigURL, permissions: 0o600, preserveExistingPermissions: true)
+                    }
+                } catch {
+                    recordSyncError("purgePluginCompletely('\(id)') Claude cleanup failed: \(error.localizedDescription)")
+                }
+            }
+
+            if !globalIdsToRemove.isEmpty {
+                try? removeFromOpenCodeConfig(serverIds: globalIdsToRemove)
+            }
         }
     }
 
@@ -290,8 +409,8 @@ extension SyncEngine {
             return nil
         }
 
-        // 1. Restore global skills in ~/.gemini/config/skills and ~/.claude/skills back to standalone directories
-        for skillsDir in [PathConstants.globalSkillsDirectory, PathConstants.claudeGlobalSkillsDirectory] {
+        // 1. Restore global skills in ~/.gemini/config/skills, ~/.claude/skills, and ~/.agents/skills back to standalone directories
+        for skillsDir in [PathConstants.globalSkillsDirectory, PathConstants.claudeGlobalSkillsDirectory, PathConstants.agentsGlobalSkillsDirectory] {
             guard let items = try? fm.contentsOfDirectory(at: skillsDir, includingPropertiesForKeys: nil) else { continue }
             for item in items {
                 guard let vaultTarget = vaultDestination(for: item) else { continue }

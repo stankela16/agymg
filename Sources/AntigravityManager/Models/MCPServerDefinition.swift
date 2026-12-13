@@ -14,7 +14,7 @@ public struct MCPServerDefinition: Codable, Identifiable, Sendable, Hashable {
     }
 
     public var serverUrl: String? {
-        config["serverUrl"]?.stringValue
+        config["serverUrl"]?.stringValue ?? config["url"]?.stringValue
     }
 
     public var command: String? {
@@ -26,7 +26,10 @@ public struct MCPServerDefinition: Codable, Identifiable, Sendable, Hashable {
     }
 
     public var transportLabel: String {
-        isRemote ? "Remote HTTP" : "Local stdio"
+        if let explicitType = config["type"]?.stringValue?.lowercased(), explicitType == "sse" {
+            return "Remote SSE"
+        }
+        return isRemote ? "Remote HTTP" : "Local stdio"
     }
 
     public var displayEndpoint: String {
@@ -90,9 +93,53 @@ public struct MCPServerDefinition: Codable, Identifiable, Sendable, Hashable {
 
     public func hash(into hasher: inout Hasher) {
         hasher.combine(id)
+        hasher.combine(name)
+        hasher.combine(category)
+        for key in config.keys.sorted() {
+            hasher.combine(key)
+            if let val = config[key] {
+                Self.hashJSONValue(val, into: &hasher)
+            }
+        }
     }
 
     public static func == (lhs: MCPServerDefinition, rhs: MCPServerDefinition) -> Bool {
-        lhs.id == rhs.id
+        lhs.id == rhs.id &&
+        lhs.name == rhs.name &&
+        lhs.category == rhs.category &&
+        lhs.config == rhs.config
+    }
+
+    private static func hashJSONValue(_ value: JSONValue, into hasher: inout Hasher) {
+        switch value {
+        case .string(let s):
+            hasher.combine(0)
+            hasher.combine(s)
+        case .int(let i):
+            hasher.combine(1)
+            hasher.combine(i)
+        case .double(let d):
+            hasher.combine(2)
+            hasher.combine(d)
+        case .bool(let b):
+            hasher.combine(3)
+            hasher.combine(b)
+        case .object(let dict):
+            hasher.combine(4)
+            for k in dict.keys.sorted() {
+                hasher.combine(k)
+                if let v = dict[k] {
+                    hashJSONValue(v, into: &hasher)
+                }
+            }
+        case .array(let arr):
+            hasher.combine(5)
+            hasher.combine(arr.count)
+            for item in arr {
+                hashJSONValue(item, into: &hasher)
+            }
+        case .null:
+            hasher.combine(6)
+        }
     }
 }

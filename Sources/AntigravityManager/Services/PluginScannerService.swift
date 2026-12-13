@@ -38,7 +38,13 @@ public struct PluginScannerService: Sendable {
 
     /// Returns plugin IDs registered as Antigravity Marketplace installs (`installedFrom`) in config.json.
     public static func marketplaceInstalledPluginIds() -> Set<String> {
-        var ids: Set<String> = []
+        Set(marketplacePluginEnabledStates().keys)
+    }
+
+    /// Returns a map of Marketplace-installed plugin IDs -> their effective enabled state in `config.json`.
+    /// Per Antigravity 2.40 rules, installed plugins are enabled by default unless `"enabled": false` is set.
+    public static func marketplacePluginEnabledStates() -> [String: Bool] {
+        var states: [String: Bool] = [:]
         for configFile in PathConstants.allAntigravityConfigFiles {
             guard let data = try? Data(contentsOf: configFile),
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -47,11 +53,48 @@ public struct PluginScannerService: Sendable {
             }
             for (pluginId, metadata) in plugins where PathConstants.isSafeResourceId(pluginId) {
                 if metadata["installedFrom"] != nil {
-                    ids.insert(pluginId)
+                    let isEnabled = (metadata["enabled"] as? Bool) ?? true
+                    states[pluginId] = isEnabled
                 }
             }
         }
-        return ids
+        return states
+    }
+
+    /// Returns Marketplace plugin IDs that are currently present in `~/.gemini/config/plugins/` AND enabled in `config.json`.
+    public static func globallyEnabledMarketplacePluginIds() -> Set<String> {
+        let fm = FileManager.default
+        let states = marketplacePluginEnabledStates()
+        var active: Set<String> = []
+        for (pluginId, isEnabled) in states where isEnabled {
+            let globalDir = PathConstants.globalPluginsDirectory.appendingPathComponent(pluginId, isDirectory: true)
+            if fm.fileExists(atPath: globalDir.path) {
+                active.insert(pluginId)
+            }
+        }
+        return active
+    }
+
+    /// Reads plugin manifest (`plugin.json`, `.antigravity-plugin/plugin.json`, or `.gemini-plugin/plugin.json`).
+    public static func readPluginManifest(in folderURL: URL) -> [String: Any]? {
+        let candidates = [
+            folderURL.appendingPathComponent("plugin.json"),
+            folderURL.appendingPathComponent(".antigravity-plugin/plugin.json"),
+            folderURL.appendingPathComponent(".gemini-plugin/plugin.json")
+        ]
+        for url in candidates {
+            if let data = try? Data(contentsOf: url),
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                return json
+            }
+        }
+        return nil
+    }
+
+    /// Detects Antigravity 2.40 CLI/Auth/Policy plugin artifacts alongside `mcp_config.json`.
+    public static func hasAntigravity240RuntimeFiles(in folderURL: URL, fileManager fm: FileManager = .default) -> Bool {
+        let markers = ["auth.json", "binaries.json", "policy.json", "remote_auth.json"]
+        return markers.contains { fm.fileExists(atPath: folderURL.appendingPathComponent($0).path) }
     }
 
     public static func bundledMCPServerIds(inPluginDirectory directory: URL) -> Set<String> {
@@ -130,18 +173,23 @@ public struct PluginScannerService: Sendable {
                 let pluginId = folderURL.lastPathComponent
                 let mcpFile = folderURL.appendingPathComponent("mcp_config.json")
                 let skillsDir = folderURL.appendingPathComponent("skills")
-                let pluginJsonURL = folderURL.appendingPathComponent("plugin.json")
+                let hasBinariesOrAuth = Self.hasAntigravity240RuntimeFiles(in: folderURL, fileManager: fm)
 
                 var name = PluginDefinition.formatName(pluginId)
-                var description = "Antigravity plugin bundle"
+                var description = hasBinariesOrAuth
+                    ? "Antigravity plugin bundle (Auth / CLI)"
+                    : "Antigravity plugin bundle"
+                var version: String? = nil
 
-                if let data = try? Data(contentsOf: pluginJsonURL),
-                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                if let json = Self.readPluginManifest(in: folderURL) {
                     if let jsonName = json["name"] as? String, !jsonName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         name = PluginDefinition.formatName(jsonName)
                     }
                     if let jsonDesc = json["description"] as? String, !jsonDesc.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         description = jsonDesc
+                    }
+                    if let jsonVersion = json["version"] as? String, !jsonVersion.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        version = jsonVersion.trimmingCharacters(in: .whitespacesAndNewlines)
                     }
                 }
 
@@ -151,7 +199,9 @@ public struct PluginScannerService: Sendable {
                     description: description,
                     path: folderURL.path,
                     hasMCP: fm.fileExists(atPath: mcpFile.path),
-                    hasSkills: fm.fileExists(atPath: skillsDir.path)
+                    hasSkills: fm.fileExists(atPath: skillsDir.path),
+                    hasBinariesOrAuth: hasBinariesOrAuth,
+                    version: version
                 ))
             }
         }

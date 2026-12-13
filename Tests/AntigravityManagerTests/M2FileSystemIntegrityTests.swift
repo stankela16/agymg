@@ -237,12 +237,23 @@ final class M2FileSystemIntegrityTests: XCTestCase {
         let skillsDir = projectDir.appendingPathComponent(".agents/skills", isDirectory: true)
         try fm.createDirectory(at: skillsDir, withIntermediateDirectories: true)
 
-        let localSkillDir = skillsDir.appendingPathComponent("ios-design-system")
-        try fm.createDirectory(at: localSkillDir, withIntermediateDirectories: true)
+        // Managed copy in .agents/skills/ MUST be discovered in enabledSkillIds
+        let managedSkillDir = skillsDir.appendingPathComponent("ios-design-system", isDirectory: true)
+        try fm.createDirectory(at: managedSkillDir, withIntermediateDirectories: true)
+        try "{\"managedBy\":\"agymg\",\"sourcePath\":\"/tmp/vault\",\"fingerprint\":\"abc\"}".write(
+            to: managedSkillDir.appendingPathComponent(SyncEngine.managedMarkerFilename),
+            atomically: true,
+            encoding: .utf8
+        )
+
+        // Repo-committed physical skill (non-symlink, non-managed) MUST NOT be resurrected into enabledSkillIds
+        let committedSkillDir = skillsDir.appendingPathComponent("repo-local-only", isDirectory: true)
+        try fm.createDirectory(at: committedSkillDir, withIntermediateDirectories: true)
 
         let discovered = scanner.discoverProjects(in: tempDir)
         let found = discovered.first { $0.id == "my-project" }
         XCTAssertNotNil(found)
-        XCTAssertTrue(found?.enabledSkillIds.contains("ios-design-system") == true, "ProjectScannerService must discover active .agents/skills")
+        XCTAssertTrue(found?.enabledSkillIds.contains("ios-design-system") == true, "ProjectScannerService must discover managed .agents/skills")
+        XCTAssertFalse(found?.enabledSkillIds.contains("repo-local-only") == true, "Repo-committed physical .agents/skills must not resurrect into enabledSkillIds")
     }
 }

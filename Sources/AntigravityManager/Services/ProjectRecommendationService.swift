@@ -358,8 +358,7 @@ public struct ProjectRecommendationService: Sendable {
 
         if allDeps.contains(where: { $0 == "telegraf" || $0 == "grammy" || $0.contains("telegram") })
             || pyDeps.contains(where: { $0 == "python-telegram-bot" || $0 == "aiogram" || $0 == "pytelegrambotapi" || $0 == "telethon" })
-            || topNames.contains(where: { $0.lowercased().contains("telegram") })
-            || fm.fileExists(atPath: rootURL.appendingPathComponent("Scripts/telegram_hook.sh").path) {
+            || topNames.contains(where: { $0.lowercased().contains("telegram") }) {
             info.hasTelegramMarker = true
             appendLabel("Telegram Bot")
         }
@@ -567,7 +566,6 @@ public struct ProjectRecommendationService: Sendable {
         // 4. Polar
         if stack.hasPolarMarker {
             addMCP("polar", reason: "Detected Polar.sh SDK in package.json", priority: .high)
-            addMCP("polar-sandbox", reason: "Detected Polar.sh SDK (sandbox environment)", priority: .medium)
         }
 
         // 5. Shadcn & Web Frontend
@@ -582,8 +580,6 @@ public struct ProjectRecommendationService: Sendable {
             addSkill("vercel-web-design-guidelines", reason: "Recommended for Web UI/UX standards", priority: .medium)
             addSkill("react-component-performance", reason: "Recommended for React component optimization", priority: .medium)
             addSkill("no-ai-slop", reason: "Recommended for clean production UI design", priority: .low)
-            addSkill("ui-unslop-by-damir-sokolovsky", reason: "Recommended for UI polish and micro-details", priority: .low)
-            addSkill("benji-landing-animations", reason: "Recommended for Web animations and micro-interactions", priority: .low)
         }
 
         // 6. Remotion
@@ -601,7 +597,7 @@ public struct ProjectRecommendationService: Sendable {
             addMCP("netlify", reason: "Detected Netlify configuration in project", priority: .high)
         }
 
-        // 8. Cloudflare / Gemini API / ESP32 / Figma
+        // 8. Cloudflare / Gemini API / Figma
         if stack.hasCloudflareMarker {
             addPlugin("cloudflare", reason: "Detected Cloudflare Workers / Wrangler configuration", priority: .high)
             if serverMap["cloudflare"] != nil {
@@ -612,9 +608,6 @@ public struct ProjectRecommendationService: Sendable {
         }
         if stack.hasGeminiAPIMarker {
             addPlugin("gemini-api", reason: "Detected Google Gemini SDK in project dependencies", priority: .high)
-        }
-        if stack.hasESP32Marker {
-            addSkill("esp32-desk-gadget", reason: "Detected ESP32 / PlatformIO embedded firmware project", priority: .high)
         }
         if stack.hasFigmaMarker {
             addPlugin("figma", reason: "Detected Figma integration in project", priority: .medium)
@@ -631,17 +624,9 @@ public struct ProjectRecommendationService: Sendable {
             addSkill("telegram-bot-builder", reason: "Detected Telegram bot script or dependency", priority: .high)
         }
 
-        // 10. Brevo / AWS
-        if stack.hasBrevoMarker {
-            addMCP("brevo", reason: "Detected Brevo email SDK in package.json", priority: .high)
-        }
+        // 10. AWS / Cloud
         if stack.hasAWSMarker {
             addSkill("aws-ops", reason: "Detected AWS SDK in project", priority: .high)
-        }
-
-        // 11. DevOps / Docker / Cloud
-        if stack.hasDockerOrVPSMarker {
-            addSkill("hetzner-vps-ops", reason: "Detected Dockerfile / deployment configuration", priority: .medium)
         }
         if stack.hasGCloudMarker {
             addMCP("gcloud", reason: "Detected Google Cloud configuration", priority: .high)
@@ -650,12 +635,12 @@ public struct ProjectRecommendationService: Sendable {
             addMCP("digitalocean", reason: "Detected DigitalOcean configuration", priority: .high)
         }
 
-        // 12. Security review for auth/payment/db projects
+        // 11. Security review for auth/payment/db projects
         if stack.hasAuthOrDatabaseMarker {
             addSkill("security-review", reason: "Recommended for projects with databases, auth, or billing", priority: .low)
         }
 
-        // 13. Dynamic YAML frontmatter matching for new Vault skills (capped at 4 low-priority matches)
+        // 12. Dynamic metadata & tag matching across Vault skills, MCPs, and plugins (no hardcoded private IDs)
         let stackTokens = Self.detectedTechnologyTokens(from: stack)
         if !stackTokens.isEmpty {
             let metaSkillIds: Set<String> = [
@@ -664,10 +649,10 @@ public struct ProjectRecommendationService: Sendable {
                 "logo-design", "automation", "plugin", "run-workflow",
                 "find-skills"
             ]
-            var dynamicCount = 0
+            var dynamicSkillCount = 0
             let sortedVaultSkills = availableSkills.sorted { $0.id < $1.id }
             for skill in sortedVaultSkills {
-                guard dynamicCount < 4 else { break }
+                guard dynamicSkillCount < 4 else { break }
                 let lowerId = skill.id.lowercased()
                 if metaSkillIds.contains(lowerId) { continue }
                 if stack.isIOSTarget && !stack.isMacOSTarget && (lowerId.contains("macos") || lowerId.contains("appkit")) {
@@ -677,10 +662,46 @@ public struct ProjectRecommendationService: Sendable {
                 if activeSkillIds.contains(skill.id) || seenKeys.contains(dummyKey) || dismissedKeys.contains(dummyKey) {
                     continue
                 }
-                let skillWords = Self.tokenize("\(skill.id) \(skill.name) \(skill.description)")
+                let skillWords = Self.tokenize("\(skill.id) \(skill.name) \(skill.description) \(skill.category)")
                 if let matched = stackTokens.sorted().first(where: { skillWords.contains($0) }) {
                     addSkill(skill.id, reason: "Matches detected \(matched) in repository (Vault skill)", priority: .low)
-                    dynamicCount += 1
+                    dynamicSkillCount += 1
+                }
+            }
+
+            // Dynamic MCP matching for any remaining stack tokens (e.g. email SDKs, databases, cloud tools in the user's Vault)
+            var dynamicMCPCount = 0
+            for server in availableServers.sorted(by: { $0.id < $1.id }) {
+                guard dynamicMCPCount < 3 else { break }
+                let dummyKey = "mcp:\(server.id)"
+                if allActiveServerIds.contains(server.id) || seenKeys.contains(dummyKey) || dismissedKeys.contains(dummyKey) {
+                    continue
+                }
+                let serverWords = Self.tokenize("\(server.id) \(server.name) \(server.category)")
+                if let matched = stackTokens.sorted().first(where: { serverWords.contains($0) }) {
+                    addMCP(server.id, reason: "Matches detected \(matched) in repository (Vault MCP)", priority: .medium)
+                    dynamicMCPCount += 1
+                }
+            }
+
+            // Dynamic plugin matching
+            var dynamicPluginCount = 0
+            for plugin in availablePlugins.sorted(by: { $0.id < $1.id }) {
+                guard dynamicPluginCount < 2 else { break }
+                let lowerId = plugin.id.lowercased()
+                let lowerDesc = plugin.description.lowercased()
+                if stack.isIOSTarget && !stack.isMacOSTarget
+                    && (lowerId.contains("macos") || lowerId.contains("appkit") || lowerDesc.contains("appkit") || lowerDesc.contains("macos")) {
+                    continue
+                }
+                let dummyKey = "plugin:\(plugin.id)"
+                if activePluginIds.contains(plugin.id) || seenKeys.contains(dummyKey) || dismissedKeys.contains(dummyKey) {
+                    continue
+                }
+                let pluginWords = Self.tokenize("\(plugin.id) \(plugin.name) \(plugin.description)")
+                if let matched = stackTokens.sorted().first(where: { pluginWords.contains($0) }) {
+                    addPlugin(plugin.id, reason: "Matches detected \(matched) in repository (Vault plugin)", priority: .medium)
+                    dynamicPluginCount += 1
                 }
             }
         }
@@ -726,7 +747,9 @@ public struct ProjectRecommendationService: Sendable {
         if stack.hasSupabaseMarker { tokens.insert("supabase") }
         if stack.hasRemotionMarker { tokens.insert("remotion") }
         if stack.hasTelegramMarker { tokens.insert("telegram") }
-        if stack.hasDockerOrVPSMarker { tokens.insert("docker") }
+        if stack.hasDockerOrVPSMarker { tokens.formUnion(["docker", "devops", "vps", "deploy"]) }
+        if stack.hasAWSMarker { tokens.insert("aws") }
+        if stack.hasBrevoMarker { tokens.insert("brevo") }
         if stack.hasVercelMarker { tokens.insert("vercel") }
         if stack.hasNetlifyMarker { tokens.insert("netlify") }
         if stack.hasPostHogMarker { tokens.insert("posthog") }

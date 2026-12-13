@@ -3,10 +3,21 @@ import CryptoKit
 import Darwin
 
 public enum PathConstants {
-    public static let appVersion = "1.0.1"
+    public static let appVersion = "2.0.0"
 
-    public nonisolated(unsafe) static var customGeminiDirectory: URL? = nil
-    public nonisolated(unsafe) static var customProjectsDirectory: URL? = nil
+    private static let overrideLock = NSLock()
+    private nonisolated(unsafe) static var _customGeminiDirectory: URL? = nil
+    private nonisolated(unsafe) static var _customProjectsDirectory: URL? = nil
+
+    public static var customGeminiDirectory: URL? {
+        get { overrideLock.withLock { _customGeminiDirectory } }
+        set { overrideLock.withLock { _customGeminiDirectory = newValue } }
+    }
+
+    public static var customProjectsDirectory: URL? {
+        get { overrideLock.withLock { _customProjectsDirectory } }
+        set { overrideLock.withLock { _customProjectsDirectory = newValue } }
+    }
 
     public static func stableShortHash(_ input: String, length: Int = 8) -> String {
         let digest = SHA256.hash(data: Data(input.utf8))
@@ -171,6 +182,10 @@ public enum PathConstants {
         globalConfigDirectory.appendingPathComponent("config.json")
     }
 
+    public static var antigravityConfigJSON: URL {
+        globalAntigravityConfigFile
+    }
+
     public static var allAntigravityConfigFiles: [URL] {
         var files = [globalAntigravityConfigFile]
         for profHome in antigravityProfileHomes {
@@ -223,6 +238,18 @@ public enum PathConstants {
         vaultDirectory.appendingPathComponent("active_context.json")
     }
 
+    public static var vaultPresetsFile: URL {
+        vaultDirectory.appendingPathComponent("presets.json")
+    }
+
+    public static var vaultLogsDirectory: URL {
+        vaultDirectory.appendingPathComponent("logs", isDirectory: true)
+    }
+
+    public static var vaultLogFile: URL {
+        vaultLogsDirectory.appendingPathComponent("agymg.log")
+    }
+
     public static let contextDidChangeNotification = Notification.Name("com.nikolastanojevic.agymg.contextDidChange")
 
     public static var defaultProjectsDirectory: URL {
@@ -240,7 +267,9 @@ public enum PathConstants {
     }
 
     public static func resolveDefaultProjectsDirectory(in home: URL, fileManager: FileManager = .default) -> URL {
-        let candidates = ["Desktop/Projects", "Projects", "Developer", "Code", "workspace"]
+        // Check non-TCC developer roots first (~/Developer, ~/Projects, ~/Code, ~/workspace) before ~/Desktop/Projects
+        // to avoid triggering macOS Desktop TCC permission popups when ~/Developer already exists.
+        let candidates = ["Developer", "Projects", "Code", "workspace", "Desktop/Projects"]
         for candidate in candidates {
             let dir = home.appendingPathComponent(candidate, isDirectory: true)
             var isDir: ObjCBool = false
@@ -299,6 +328,10 @@ public enum PathConstants {
     public static var antigravityProfileHomes: [URL] {
         guard customGeminiDirectory != nil || !isRunningUnderTests else { return [] }
         let profilesRoot = effectiveHomeDirectory.appendingPathComponent("AntigravityProfiles", isDirectory: true)
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: profilesRoot.path, isDirectory: &isDir), isDir.boolValue else {
+            return []
+        }
         guard let entries = try? FileManager.default.contentsOfDirectory(
             at: profilesRoot,
             includingPropertiesForKeys: [.isDirectoryKey],
@@ -358,5 +391,22 @@ public enum PathConstants {
 
     public static var geminiGlobalMemoryFile: URL {
         geminiDirectory.appendingPathComponent("GEMINI.md")
+    }
+
+    // MARK: - Universal Agents & OpenCode Paths
+    public static var agentsDirectory: URL {
+        effectiveHomeDirectory.appendingPathComponent(".agents", isDirectory: true)
+    }
+
+    public static var agentsGlobalSkillsDirectory: URL {
+        agentsDirectory.appendingPathComponent("skills", isDirectory: true)
+    }
+
+    public static var openCodeConfigDirectory: URL {
+        effectiveHomeDirectory.appendingPathComponent(".config/opencode", isDirectory: true)
+    }
+
+    public static var openCodeConfigFile: URL {
+        openCodeConfigDirectory.appendingPathComponent("opencode.json")
     }
 }

@@ -43,9 +43,19 @@ public struct SkillDefinition: Codable, Identifiable, Sendable, Hashable {
 
     public func hash(into hasher: inout Hasher) {
         hasher.combine(id)
+        hasher.combine(name)
+        hasher.combine(description)
+        hasher.combine(category)
+        hasher.combine(path)
+        hasher.combine(origin)
     }
 
     public static func == (lhs: SkillDefinition, rhs: SkillDefinition) -> Bool {
-        lhs.id == rhs.id
+        lhs.id == rhs.id &&
+        lhs.name == rhs.name &&
+        lhs.description == rhs.description &&
+        lhs.category == rhs.category &&
+        lhs.path == rhs.path &&
+        lhs.origin == rhs.origin
     }
 }

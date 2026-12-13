@@ -1,10 +1,28 @@
 import Foundation
 import Darwin
 
+public enum SyncEngineError: LocalizedError, Sendable {
+    case partialFailure([String])
+
+    public var errorDescription: String? {
+        switch self {
+        case .partialFailure(let errors):
+            return errors.joined(separator: "; ")
+        }
+    }
+}
+
 public actor SyncEngine {
     private let fm = FileManager.default
 
+    public private(set) var lastSyncErrors: [String] = []
+
     public init() {}
+
+    internal func recordSyncError(_ message: String) {
+        lastSyncErrors.append(message)
+        PersistentLogger.shared.error(message, category: "sync")
+    }
 
     public func syncAll(
         servers: [MCPServerDefinition],
@@ -15,19 +33,54 @@ public actor SyncEngine {
         globalPluginIds: Set<String>,
         projects: [ProjectProfile]
     ) throws {
-        // 1. Sync Global
-        try syncGlobalConfig(
-            servers: servers,
-            enabledIds: globalServerIds,
-            allPlugins: plugins,
-            enabledPluginIds: globalPluginIds
-        )
-        try syncGlobalSkills(allSkills: skills, enabledSkillIds: globalSkillIds)
-        try syncGlobalPlugins(allPlugins: plugins, enabledPluginIds: globalPluginIds)
+        lastSyncErrors = []
+        var failures: [String] = []
+
+        // 1. Sync Global (single atomic ~/.claude.json write including plugin-bundled MCPs)
+        do {
+            try syncGlobalConfig(
+                servers: servers,
+                enabledIds: globalServerIds,
+                allPlugins: plugins,
+                enabledPluginIds: globalPluginIds
+            )
+        } catch {
+            failures.append("Global MCP sync: \(error.localizedDescription)")
+        }
+
+        do {
+            try syncGlobalSkills(allSkills: skills, enabledSkillIds: globalSkillIds)
+        } catch {
+            failures.append("Global skills sync: \(error.localizedDescription)")
+        }
+
+        do {
+            try syncGlobalPlugins(allPlugins: plugins, enabledPluginIds: globalPluginIds)
+        } catch {
+            failures.append("Global plugins sync: \(error.localizedDescription)")
+        }
 
         // 2. Sync Each Project
         for project in projects {
-            try syncProject(project: project, allServers: servers, allSkills: skills, allPlugins: plugins)
+            do {
+                try syncProject(
+                    project: project,
+                    allServers: servers,
+                    allSkills: skills,
+                    allPlugins: plugins,
+                    globalEnabledPluginIds: globalPluginIds
+                )
+            } catch {
+                failures.append("Project '\(project.name)': \(error.localizedDescription)")
+            }
+        }
+
+        if !failures.isEmpty {
+            for msg in failures {
+                PersistentLogger.shared.error(msg, category: "sync")
+            }
+            lastSyncErrors = failures
+            throw SyncEngineError.partialFailure(failures)
         }
     }
 
@@ -44,8 +97,10 @@ public actor SyncEngine {
 
         var sources: [(url: URL, filename: String)] = [
             (PathConstants.globalMCPConfigFile.resolvingSymlinksInPath(), "mcp_config.json"),
+            (PathConstants.globalAntigravityConfigFile.resolvingSymlinksInPath(), "antigravity_config.json"),
             (PathConstants.claudeConfigFile.resolvingSymlinksInPath(), "claude.json"),
-            (PathConstants.claudeSettingsFile.resolvingSymlinksInPath(), "claude_settings.json")
+            (PathConstants.claudeSettingsFile.resolvingSymlinksInPath(), "claude_settings.json"),
+            (PathConstants.openCodeConfigFile.resolvingSymlinksInPath(), "opencode.json")
         ]
 
         for profHome in PathConstants.antigravityProfileHomes {
@@ -85,6 +140,7 @@ public actor SyncEngine {
             try fm.createDirectory(at: snapshotDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             _ = Darwin.chmod(snapshotDir.path, 0o700)
         } catch {
+            PersistentLogger.shared.error("Failed to create snapshot dir \(snapshotDir.path): \(error.localizedDescription)", category: "sync")
             return nil
         }
 
@@ -172,68 +228,199 @@ public actor SyncEngine {
         var mcpServersDict: [String: [String: Any]] = [:]
 
         for server in servers where PathConstants.isSafeResourceId(server.id) {
-            var rawDict: [String: Any] = server.config.mapValues { $0.toAny() }
-            if effectiveEnabledIds.contains(server.id) {
-                rawDict["disabled"] = false
-            } else {
-                rawDict["disabled"] = true
-            }
+            var rawDict: [String: Any] = VaultService.sanitizeMCPConfig(server.config).mapValues { $0.toAny() }
+            rawDict["disabled"] = !effectiveEnabledIds.contains(server.id)
             mcpServersDict[server.id] = rawDict
         }
 
-        var rootDict: [String: Any] = [:]
-        if let existingData = try? Data(contentsOf: canonicalGlobalFile),
-           let existingJSON = try? JSONSerialization.jsonObject(with: existingData) as? [String: Any] {
-            rootDict = existingJSON
+        try FileLock.withFileLock(at: canonicalGlobalFile) {
+            var rootDict: [String: Any] = [:]
+            if let existingData = try? Data(contentsOf: canonicalGlobalFile),
+               let existingJSON = try? JSONSerialization.jsonObject(with: existingData) as? [String: Any] {
+                rootDict = existingJSON
+            }
+
+            rootDict["mcpServers"] = mcpServersDict
+            let data = try JSONSerialization.data(withJSONObject: rootDict, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+            try PathConstants.writeSecureData(data, to: canonicalGlobalFile, permissions: 0o600)
         }
 
-        rootDict["mcpServers"] = mcpServersDict
-        let data = try JSONSerialization.data(withJSONObject: rootDict, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
-        try PathConstants.writeSecureData(data, to: canonicalGlobalFile, permissions: 0o600)
+        var failures: [String] = []
 
-        syncClaudeGlobalConfig(servers: servers, enabledIds: effectiveEnabledIds)
+        // Single atomic ~/.claude.json write combining standalone + enabled plugin-bundled MCPs
+        do {
+            try performSyncClaudeGlobalConfig(
+                servers: servers,
+                enabledIds: effectiveEnabledIds,
+                allPlugins: allPlugins,
+                enabledPluginIds: enabledPluginIds
+            )
+        } catch {
+            failures.append("Claude global MCP sync: \(error.localizedDescription)")
+        }
+
+        // OpenCode sync (only when OpenCode config dir/file exists on disk)
+        do {
+            try syncOpenCodeGlobalConfig(
+                servers: servers,
+                enabledIds: effectiveEnabledIds,
+                allPlugins: allPlugins,
+                enabledPluginIds: enabledPluginIds,
+                force: false
+            )
+        } catch {
+            failures.append("OpenCode global MCP sync: \(error.localizedDescription)")
+        }
+
+        if !failures.isEmpty {
+            for msg in failures { recordSyncError(msg) }
+            throw SyncEngineError.partialFailure(failures)
+        }
     }
 
     // MARK: - Global Skills Sync
     public func syncGlobalSkills(allSkills: [SkillDefinition], enabledSkillIds: Set<String>) throws {
         let globalSkillsDir = PathConstants.globalSkillsDirectory
+        let agentsGlobalSkillsDir = PathConstants.agentsGlobalSkillsDirectory
         let vaultSkillsDir = PathConstants.vaultSkillsDirectory
 
         try fm.createDirectory(at: globalSkillsDir, withIntermediateDirectories: true)
 
+        var failures: [String] = []
+
         for skill in allSkills where PathConstants.isSafeResourceId(skill.id) {
+            guard skill.id != "synced" && !skill.id.hasPrefix(".") else { continue }
             let targetURL = globalSkillsDir.appendingPathComponent(skill.id)
+            let agentsTargetURL = agentsGlobalSkillsDir.appendingPathComponent(skill.id)
             let vaultSkillURL = vaultSkillsDir.appendingPathComponent(skill.id)
             let sourceURL = fm.fileExists(atPath: vaultSkillURL.path)
                 ? vaultSkillURL
                 : URL(fileURLWithPath: skill.path)
 
             if enabledSkillIds.contains(skill.id) {
-                if isSymlink(at: targetURL) {
-                    let symlinkDest = try? fm.destinationOfSymbolicLink(atPath: targetURL.path)
-                    if symlinkDest != sourceURL.path {
-                        try? fm.removeItem(at: targetURL)
+                do {
+                    if isSymlink(at: targetURL) {
+                        let symlinkDest = try? fm.destinationOfSymbolicLink(atPath: targetURL.path)
+                        if symlinkDest != sourceURL.path {
+                            try fm.removeItem(at: targetURL)
+                            if fm.fileExists(atPath: sourceURL.path) {
+                                try fm.createSymbolicLink(at: targetURL, withDestinationURL: sourceURL)
+                            }
+                        }
+                    } else if !fm.fileExists(atPath: targetURL.path) {
                         if fm.fileExists(atPath: sourceURL.path) {
-                            try? fm.createSymbolicLink(at: targetURL, withDestinationURL: sourceURL)
+                            try fm.createSymbolicLink(at: targetURL, withDestinationURL: sourceURL)
                         }
                     }
-                } else if !fm.fileExists(atPath: targetURL.path) {
-                    if fm.fileExists(atPath: sourceURL.path) {
-                        try? fm.createSymbolicLink(at: targetURL, withDestinationURL: sourceURL)
+                    // If ~/.agents/skills/<id> has a stale Vault symlink, keep it aligned
+                    if isSymlink(at: agentsTargetURL),
+                       Self.isSymlinkPointingToVault(agentsTargetURL),
+                       (try? fm.destinationOfSymbolicLink(atPath: agentsTargetURL.path)) != sourceURL.path,
+                       fm.fileExists(atPath: sourceURL.path) {
+                        try fm.removeItem(at: agentsTargetURL)
+                        try fm.createSymbolicLink(at: agentsTargetURL, withDestinationURL: sourceURL)
                     }
+                } catch {
+                    failures.append("Enable global skill '\(skill.id)': \(error.localizedDescription)")
                 }
             } else {
-                // Only remove symlinks; if an unadopted physical folder exists and Vault lacks it, move it into Vault rather than deleting.
-                if isSymlink(at: targetURL) {
-                    try? fm.removeItem(at: targetURL)
-                } else if fm.fileExists(atPath: targetURL.path) && !fm.fileExists(atPath: vaultSkillURL.path) {
-                    try? fm.createDirectory(at: vaultSkillsDir, withIntermediateDirectories: true)
-                    try? fm.moveItem(at: targetURL, to: vaultSkillURL)
+                // Disable across both ~/.gemini/config/skills and ~/.agents/skills
+                for (dirTag, candidateURL) in [("antigravity", targetURL), ("agents", agentsTargetURL)] {
+                    do {
+                        try disableGlobalSkillEntry(
+                            at: candidateURL,
+                            skillId: skill.id,
+                            originTag: dirTag,
+                            vaultSkillURL: vaultSkillURL,
+                            vaultSkillsDir: vaultSkillsDir
+                        )
+                    } catch {
+                        failures.append("Disable global skill '\(skill.id)' (\(dirTag)): \(error.localizedDescription)")
+                    }
                 }
             }
         }
 
-        syncClaudeGlobalSkills(allSkills: allSkills, enabledSkillIds: enabledSkillIds)
+        // Prune dangling Vault symlinks for deleted skills in ~/.gemini/config/skills and ~/.agents/skills
+        pruneDanglingVaultSymlinks(in: globalSkillsDir)
+        pruneDanglingVaultSymlinks(in: agentsGlobalSkillsDir)
+
+        do {
+            try performSyncClaudeGlobalSkills(allSkills: allSkills, enabledSkillIds: enabledSkillIds)
+        } catch {
+            failures.append("Claude global skills sync: \(error.localizedDescription)")
+        }
+
+        if !failures.isEmpty {
+            for msg in failures { recordSyncError(msg) }
+            throw SyncEngineError.partialFailure(failures)
+        }
+    }
+
+    /// Safely deactivates a disabled global skill entry:
+    /// - Symlinks are removed.
+    /// - Physical folders when Vault lacks `<id>` are non-destructively moved into Vault.
+    /// - Physical folders when Vault ALREADY owns `<id>` are removed if identical, or archived into
+    ///   `vault/backups/disabled-skill-conflicts/` if contents differ so disabled skills truly deactivate.
+    internal func disableGlobalSkillEntry(
+        at targetURL: URL,
+        skillId: String,
+        originTag: String,
+        vaultSkillURL: URL,
+        vaultSkillsDir: URL
+    ) throws {
+        if isSymlink(at: targetURL) {
+            try fm.removeItem(at: targetURL)
+            return
+        }
+        guard fm.fileExists(atPath: targetURL.path) else { return }
+
+        if !fm.fileExists(atPath: vaultSkillURL.path) {
+            try fm.createDirectory(at: vaultSkillsDir, withIntermediateDirectories: true)
+            try fm.moveItem(at: targetURL, to: vaultSkillURL)
+            return
+        }
+
+        // Vault already owns this skill ID. Compare directory fingerprints before archiving or removing.
+        let targetFP = Self.computeDirectoryFingerprint(at: targetURL)
+        let vaultFP = Self.computeDirectoryFingerprint(at: vaultSkillURL)
+        if targetFP == vaultFP {
+            try fm.removeItem(at: targetURL)
+            PersistentLogger.shared.info("Removed duplicate physical global skill '\(skillId)' (\(originTag)) on disable", category: "sync")
+        } else {
+            let conflictDir = PathConstants.vaultBackupsDirectory
+                .appendingPathComponent("disabled-skill-conflicts", isDirectory: true)
+            try fm.createDirectory(at: conflictDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            _ = Darwin.chmod(conflictDir.path, 0o700)
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.timeZone = TimeZone(secondsFromGMT: 0)
+            formatter.dateFormat = "yyyyMMdd-HHmmss-SSS"
+            let backupDest = conflictDir.appendingPathComponent("\(originTag)_\(skillId)_\(formatter.string(from: Date()))")
+            try fm.moveItem(at: targetURL, to: backupDest)
+            PersistentLogger.shared.info(
+                "Archived differing physical global skill '\(skillId)' (\(originTag)) to \(backupDest.lastPathComponent) on disable",
+                category: "sync"
+            )
+        }
+    }
+
+    internal func pruneDanglingVaultSymlinks(in directory: URL) {
+        guard let entries = try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil, options: []) else {
+            return
+        }
+        for entry in entries where isSymlink(at: entry) {
+            // Dangling symlink: destination does not exist on disk
+            guard !fm.fileExists(atPath: entry.path) else { continue }
+            if Self.isSymlinkPointingToVault(entry) {
+                do {
+                    try fm.removeItem(at: entry)
+                    PersistentLogger.shared.info("Pruned dangling Vault symlink at \(entry.path)", category: "sync")
+                } catch {
+                    PersistentLogger.shared.warning("Failed to prune dangling symlink at \(entry.path): \(error.localizedDescription)", category: "sync")
+                }
+            }
+        }
     }
 
     // MARK: - Global Plugins Sync
@@ -244,6 +431,8 @@ public actor SyncEngine {
 
         try fm.createDirectory(at: globalPluginsDir, withIntermediateDirectories: true)
 
+        var failures: [String] = []
+
         for plugin in allPlugins where PathConstants.isSafeResourceId(plugin.id) {
             let targetURL = globalPluginsDir.appendingPathComponent(plugin.id)
             let vaultPluginURL = vaultPluginsDir.appendingPathComponent(plugin.id)
@@ -252,35 +441,112 @@ public actor SyncEngine {
                 : URL(fileURLWithPath: plugin.path)
 
             if enabledPluginIds.contains(plugin.id) {
-                if isSymlink(at: targetURL) {
-                    let symlinkDest = try? fm.destinationOfSymbolicLink(atPath: targetURL.path)
-                    if symlinkDest != sourceURL.path {
-                        try? fm.removeItem(at: targetURL)
+                do {
+                    if isSymlink(at: targetURL) {
+                        let symlinkDest = try? fm.destinationOfSymbolicLink(atPath: targetURL.path)
+                        if symlinkDest != sourceURL.path {
+                            try fm.removeItem(at: targetURL)
+                            if fm.fileExists(atPath: sourceURL.path) {
+                                try fm.createSymbolicLink(at: targetURL, withDestinationURL: sourceURL)
+                            }
+                        }
+                    } else if !fm.fileExists(atPath: targetURL.path) {
                         if fm.fileExists(atPath: sourceURL.path) {
-                            try? fm.createSymbolicLink(at: targetURL, withDestinationURL: sourceURL)
+                            try fm.createSymbolicLink(at: targetURL, withDestinationURL: sourceURL)
                         }
                     }
-                } else if !fm.fileExists(atPath: targetURL.path) {
-                    if fm.fileExists(atPath: sourceURL.path) {
-                        try? fm.createSymbolicLink(at: targetURL, withDestinationURL: sourceURL)
-                    }
+                } catch {
+                    failures.append("Enable global plugin '\(plugin.id)': \(error.localizedDescription)")
                 }
             } else {
-                if isSymlink(at: targetURL) {
-                    try? fm.removeItem(at: targetURL)
-                } else if fm.fileExists(atPath: targetURL.path) && !fm.fileExists(atPath: vaultPluginURL.path) {
-                    try? fm.createDirectory(at: vaultPluginsDir, withIntermediateDirectories: true)
-                    if marketplacePluginIds.contains(plugin.id) {
-                        // Never move or remove Marketplace-managed plugin directories out of Antigravity.
-                        try? fm.copyItem(at: targetURL, to: vaultPluginURL)
-                    } else {
-                        try? fm.moveItem(at: targetURL, to: vaultPluginURL)
+                do {
+                    if isSymlink(at: targetURL) {
+                        try fm.removeItem(at: targetURL)
+                    } else if fm.fileExists(atPath: targetURL.path) && !fm.fileExists(atPath: vaultPluginURL.path) {
+                        try fm.createDirectory(at: vaultPluginsDir, withIntermediateDirectories: true)
+                        if marketplacePluginIds.contains(plugin.id) {
+                            // Never move or remove Marketplace-managed plugin directories out of Antigravity.
+                            try fm.copyItem(at: targetURL, to: vaultPluginURL)
+                        } else {
+                            try fm.moveItem(at: targetURL, to: vaultPluginURL)
+                        }
                     }
+                } catch {
+                    failures.append("Disable global plugin '\(plugin.id)': \(error.localizedDescription)")
                 }
             }
         }
 
-        syncClaudeGlobalPlugins(allPlugins: allPlugins, enabledPluginIds: enabledPluginIds)
+        // Antigravity 2.40 real Marketplace plugin toggle: update ~/.gemini/config/config.json
+        do {
+            try syncAntigravityConfigJSONPlugins(
+                allPlugins: allPlugins,
+                enabledPluginIds: enabledPluginIds,
+                marketplacePluginIds: marketplacePluginIds
+            )
+        } catch {
+            failures.append("Antigravity config.json plugin sync: \(error.localizedDescription)")
+        }
+
+        // Prune dangling Vault symlinks in ~/.gemini/config/plugins/
+        pruneDanglingVaultSymlinks(in: globalPluginsDir)
+
+        do {
+            try performSyncClaudeGlobalPlugins(allPlugins: allPlugins, enabledPluginIds: enabledPluginIds)
+        } catch {
+            failures.append("Claude global plugin sync: \(error.localizedDescription)")
+        }
+
+        if !failures.isEmpty {
+            for msg in failures { recordSyncError(msg) }
+            throw SyncEngineError.partialFailure(failures)
+        }
+    }
+
+    /// Updates `"plugins": { "<id>": { ..., "enabled": true/false } }` in `~/.gemini/config/config.json`
+    /// for discovered Marketplace plugins while preserving every other key in `config.json`.
+    private func syncAntigravityConfigJSONPlugins(
+        allPlugins: [PluginDefinition],
+        enabledPluginIds: Set<String>,
+        marketplacePluginIds: Set<String>
+    ) throws {
+        let managedPluginIds = Set(allPlugins.map(\.id))
+        guard !marketplacePluginIds.isEmpty else { return }
+
+        for configFile in PathConstants.allAntigravityConfigFiles {
+            let canonicalURL = configFile.resolvingSymlinksInPath()
+            guard fm.fileExists(atPath: canonicalURL.path) else { continue }
+
+            try FileLock.withFileLock(at: canonicalURL) {
+                let existingData = try Data(contentsOf: canonicalURL)
+                guard var rootDict = try JSONSerialization.jsonObject(with: existingData) as? [String: Any],
+                      var pluginsDict = rootDict["plugins"] as? [String: Any] else {
+                    return
+                }
+
+                var changed = false
+                for pluginId in marketplacePluginIds where PathConstants.isSafeResourceId(pluginId) {
+                    // Only toggle plugins known to the current catalog
+                    guard managedPluginIds.contains(pluginId) else { continue }
+                    guard var metadata = pluginsDict[pluginId] as? [String: Any],
+                          metadata["installedFrom"] != nil else {
+                        continue
+                    }
+                    let desiredEnabled = enabledPluginIds.contains(pluginId)
+                    let currentEnabled = metadata["enabled"] as? Bool
+                    if currentEnabled != desiredEnabled {
+                        metadata["enabled"] = desiredEnabled
+                        pluginsDict[pluginId] = metadata
+                        changed = true
+                    }
+                }
+
+                guard changed else { return }
+                rootDict["plugins"] = pluginsDict
+                let updatedData = try JSONSerialization.data(withJSONObject: rootDict, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+                try PathConstants.writeSecureData(updatedData, to: canonicalURL, permissions: 0o600, preserveExistingPermissions: true)
+            }
+        }
     }
 
     // MARK: - Claude Sync Helpers
@@ -337,8 +603,10 @@ public actor SyncEngine {
         converted.removeValue(forKey: "disabled")
 
         if let serverUrl = (converted["serverUrl"] as? String) ?? (converted["url"] as? String), !serverUrl.isEmpty {
+            let existingType = (converted["type"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             converted.removeValue(forKey: "serverUrl")
-            converted["type"] = "http"
+            // Preserve "sse" transport instead of blindly overwriting with "http"
+            converted["type"] = (existingType == "sse") ? "sse" : "http"
             converted["url"] = serverUrl
 
             let headers = (converted["headers"] as? [String: String]) ?? [:]
@@ -378,38 +646,136 @@ public actor SyncEngine {
     public func clearStaleNeedsAuthCache(forServerIds oauthServerIds: Set<String>) {
         guard !oauthServerIds.isEmpty else { return }
         for cacheFile in PathConstants.allClaudeNeedsAuthCacheFiles {
-            guard fm.fileExists(atPath: cacheFile.path),
-                  let data = try? Data(contentsOf: cacheFile),
-                  var dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                continue
+            guard fm.fileExists(atPath: cacheFile.path) else { continue }
+            do {
+                try FileLock.withFileLock(at: cacheFile) {
+                    let data = try Data(contentsOf: cacheFile)
+                    guard var dict = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+                    var changed = false
+                    for serverId in oauthServerIds where dict.removeValue(forKey: serverId) != nil {
+                        changed = true
+                    }
+                    guard changed else { return }
+                    let updatedData = try JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys, .withoutEscapingSlashes])
+                    try PathConstants.writeSecureData(updatedData, to: cacheFile, permissions: 0o600, preserveExistingPermissions: true)
+                }
+            } catch {
+                PersistentLogger.shared.warning("Failed to clear stale needs-auth cache at \(cacheFile.path): \(error.localizedDescription)", category: "sync")
             }
-            var changed = false
-            for serverId in oauthServerIds where dict.removeValue(forKey: serverId) != nil {
-                changed = true
-            }
-            guard changed,
-                  let updatedData = try? JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys, .withoutEscapingSlashes]) else {
-                continue
-            }
-            try? PathConstants.writeSecureData(updatedData, to: cacheFile, permissions: 0o600, preserveExistingPermissions: true)
         }
     }
 
-    public func syncClaudeGlobalConfig(servers: [MCPServerDefinition], enabledIds: Set<String>) {
+    private func collectEnabledPluginClaudeServers(
+        allPlugins: [PluginDefinition],
+        enabledPluginIds: Set<String>,
+        oauthURLs: Set<String>
+    ) -> (servers: [String: [String: Any]], disabledIds: Set<String>, oauthBackedIds: Set<String>) {
+        let vaultPluginsDir = PathConstants.vaultPluginsDirectory
+        var enabledServers: [String: [String: Any]] = [:]
+        var allPluginServerIds: Set<String> = []
+        var oauthBackedIds: Set<String> = []
+
+        for plugin in allPlugins where PathConstants.isSafeResourceId(plugin.id) && plugin.id != "agy-manager" {
+            let vaultPluginURL = vaultPluginsDir.appendingPathComponent(plugin.id)
+            let sourcePluginURL = fm.fileExists(atPath: vaultPluginURL.path)
+                ? vaultPluginURL
+                : URL(fileURLWithPath: plugin.path)
+            let pluginMCPFile = sourcePluginURL.appendingPathComponent("mcp_config.json")
+            guard let data = try? Data(contentsOf: pluginMCPFile),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let pluginServers = json["mcpServers"] as? [String: [String: Any]] else {
+                continue
+            }
+            for (serverId, rawConfig) in pluginServers where PathConstants.isSafeResourceId(serverId) {
+                allPluginServerIds.insert(serverId)
+                if enabledPluginIds.contains(plugin.id) {
+                    let converted = convertToClaudeMCPConfig(rawConfig, oauthServerURLs: oauthURLs)
+                    if converted["headersHelper"] != nil {
+                        oauthBackedIds.insert(serverId)
+                    }
+                    enabledServers[serverId] = converted
+                }
+            }
+        }
+
+        let disabledIds = allPluginServerIds.subtracting(enabledServers.keys)
+        return (enabledServers, disabledIds, oauthBackedIds)
+    }
+
+    /// Reads currently enabled standalone global server IDs from `~/.gemini/config/mcp_config.json`.
+    internal func enabledStandaloneGlobalMCPServerIds() -> Set<String> {
+        let canonical = PathConstants.globalMCPConfigFile.resolvingSymlinksInPath()
+        guard let data = try? Data(contentsOf: canonical),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let servers = json["mcpServers"] as? [String: [String: Any]] else {
+            return []
+        }
+        var active: Set<String> = []
+        for (id, raw) in servers where PathConstants.isSafeResourceId(id) {
+            let isDisabled: Bool
+            if let b = raw["disabled"] as? Bool {
+                isDisabled = b
+            } else if let n = raw["disabled"] as? NSNumber {
+                isDisabled = n.boolValue
+            } else {
+                isDisabled = false
+            }
+            if !isDisabled {
+                active.insert(id)
+            }
+        }
+        return active
+    }
+
+    public func syncClaudeGlobalConfig(
+        servers: [MCPServerDefinition],
+        enabledIds: Set<String>
+    ) {
+        do {
+            try performSyncClaudeGlobalConfig(
+                servers: servers,
+                enabledIds: enabledIds,
+                allPlugins: [],
+                enabledPluginIds: []
+            )
+        } catch {
+            recordSyncError("syncClaudeGlobalConfig failed: \(error.localizedDescription)")
+        }
+    }
+
+    private func performSyncClaudeGlobalConfig(
+        servers: [MCPServerDefinition],
+        enabledIds: Set<String>,
+        allPlugins: [PluginDefinition],
+        enabledPluginIds: Set<String>
+    ) throws {
         let claudeDir = PathConstants.claudeDirectory
-        try? fm.createDirectory(at: claudeDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: claudeDir, withIntermediateDirectories: true)
 
         let oauthURLs = loadOAuthServerURLs()
         var oauthBackedIds: Set<String> = []
         var claudeServers: [String: Any] = [:]
 
         for server in servers where PathConstants.isSafeResourceId(server.id) && enabledIds.contains(server.id) {
-            let raw = server.config.mapValues { $0.toAny() }
+            let raw = VaultService.sanitizeMCPConfig(server.config).mapValues { $0.toAny() }
             let converted = convertToClaudeMCPConfig(raw, oauthServerURLs: oauthURLs)
             if converted["headersHelper"] != nil {
                 oauthBackedIds.insert(server.id)
             }
             claudeServers[server.id] = converted
+        }
+
+        // Merge enabled global plugin-bundled MCPs into the SAME atomic write so ~/.claude.json is never double-written.
+        if !allPlugins.isEmpty {
+            let pluginResult = collectEnabledPluginClaudeServers(
+                allPlugins: allPlugins,
+                enabledPluginIds: enabledPluginIds,
+                oauthURLs: oauthURLs
+            )
+            oauthBackedIds.formUnion(pluginResult.oauthBackedIds)
+            for (serverId, converted) in pluginResult.servers {
+                claudeServers[serverId] = converted
+            }
         }
 
         if !oauthBackedIds.isEmpty {
@@ -419,25 +785,36 @@ public actor SyncEngine {
 
         for configFile in PathConstants.allClaudeConfigFiles {
             let claudeConfigURL = configFile.resolvingSymlinksInPath()
-            var rootDict: [String: Any] = [:]
-            if let existingData = try? Data(contentsOf: claudeConfigURL),
-               let existingJSON = try? JSONSerialization.jsonObject(with: existingData) as? [String: Any] {
-                rootDict = existingJSON
-            }
+            try FileLock.withFileLock(at: claudeConfigURL) {
+                var rootDict: [String: Any] = [:]
+                if let existingData = try? Data(contentsOf: claudeConfigURL),
+                   let existingJSON = try? JSONSerialization.jsonObject(with: existingData) as? [String: Any] {
+                    rootDict = existingJSON
+                }
 
-            // Claude Code writes this file constantly, so touch it only when there is a real change.
-            guard (rootDict["mcpServers"] as? NSDictionary) != (claudeServers as NSDictionary) else { continue }
-            rootDict["mcpServers"] = claudeServers
-            if let data = try? JSONSerialization.data(withJSONObject: rootDict, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]) {
-                try? PathConstants.writeSecureData(data, to: claudeConfigURL, permissions: 0o600, preserveExistingPermissions: true)
+                // Claude Code writes this file constantly, so touch it only when there is a real change.
+                guard (rootDict["mcpServers"] as? NSDictionary) != (claudeServers as NSDictionary) else { return }
+                rootDict["mcpServers"] = claudeServers
+                let data = try JSONSerialization.data(withJSONObject: rootDict, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+                try PathConstants.writeSecureData(data, to: claudeConfigURL, permissions: 0o600, preserveExistingPermissions: true)
             }
         }
     }
 
     public func syncClaudeGlobalSkills(allSkills: [SkillDefinition], enabledSkillIds: Set<String>) {
+        do {
+            try performSyncClaudeGlobalSkills(allSkills: allSkills, enabledSkillIds: enabledSkillIds)
+        } catch {
+            recordSyncError("syncClaudeGlobalSkills failed: \(error.localizedDescription)")
+        }
+    }
+
+    private func performSyncClaudeGlobalSkills(allSkills: [SkillDefinition], enabledSkillIds: Set<String>) throws {
         let claudeSkillsDir = PathConstants.claudeGlobalSkillsDirectory
         let vaultSkillsDir = PathConstants.vaultSkillsDirectory
-        try? fm.createDirectory(at: claudeSkillsDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: claudeSkillsDir, withIntermediateDirectories: true)
+
+        var failures: [String] = []
 
         for skill in allSkills where PathConstants.isSafeResourceId(skill.id) {
             guard skill.id != "synced" && !skill.id.hasPrefix(".") else { continue }
@@ -448,56 +825,84 @@ public actor SyncEngine {
                 : URL(fileURLWithPath: skill.path)
 
             if enabledSkillIds.contains(skill.id) {
-                if isSymlink(at: targetURL) {
-                    let symlinkDest = try? fm.destinationOfSymbolicLink(atPath: targetURL.path)
-                    if symlinkDest != sourceURL.path {
-                        try? fm.removeItem(at: targetURL)
-                        if fm.fileExists(atPath: sourceURL.path) {
-                            try? fm.createSymbolicLink(at: targetURL, withDestinationURL: sourceURL)
+                do {
+                    if isSymlink(at: targetURL) {
+                        let symlinkDest = try? fm.destinationOfSymbolicLink(atPath: targetURL.path)
+                        if symlinkDest != sourceURL.path {
+                            try fm.removeItem(at: targetURL)
+                            if fm.fileExists(atPath: sourceURL.path) {
+                                try fm.createSymbolicLink(at: targetURL, withDestinationURL: sourceURL)
+                            }
                         }
+                    } else if !fm.fileExists(atPath: targetURL.path), fm.fileExists(atPath: sourceURL.path) {
+                        try fm.createSymbolicLink(at: targetURL, withDestinationURL: sourceURL)
                     }
-                } else if !fm.fileExists(atPath: targetURL.path), fm.fileExists(atPath: sourceURL.path) {
-                    try? fm.createSymbolicLink(at: targetURL, withDestinationURL: sourceURL)
+                } catch {
+                    failures.append("Enable Claude global skill '\(skill.id)': \(error.localizedDescription)")
                 }
             } else {
-                if isSymlink(at: targetURL) {
-                    try? fm.removeItem(at: targetURL)
+                do {
+                    try disableGlobalSkillEntry(
+                        at: targetURL,
+                        skillId: skill.id,
+                        originTag: "claude",
+                        vaultSkillURL: vaultSkillURL,
+                        vaultSkillsDir: vaultSkillsDir
+                    )
+                } catch {
+                    failures.append("Disable Claude global skill '\(skill.id)': \(error.localizedDescription)")
                 }
             }
         }
 
+        // Prune dangling Vault symlinks in ~/.claude/skills/
+        pruneDanglingVaultSymlinks(in: claudeSkillsDir)
+
         // Propagate shared ~/.claude resources into AntigravityProfiles without ever deleting real directories or files
         let primaryClaudeDir = PathConstants.claudeDirectory
-        for subDir in ["projects", "plans"] {
-            try? fm.createDirectory(at: primaryClaudeDir.appendingPathComponent(subDir, isDirectory: true), withIntermediateDirectories: true)
-        }
-        for profHome in PathConstants.antigravityProfileHomes {
-            let profClaudeDir = profHome.appendingPathComponent(".claude", isDirectory: true)
-            try? fm.createDirectory(at: profClaudeDir, withIntermediateDirectories: true)
-            for item in ["skills", "CLAUDE.md", "hooks", "settings.json", "projects", "plans"] {
-                let srcItem = primaryClaudeDir.appendingPathComponent(item)
-                let dstItem = profClaudeDir.appendingPathComponent(item)
-                guard fm.fileExists(atPath: srcItem.path) || isSymlink(at: srcItem) else { continue }
-                if isSymlink(at: dstItem) {
-                    if (try? fm.destinationOfSymbolicLink(atPath: dstItem.path)) != srcItem.path {
-                        try? fm.removeItem(at: dstItem)
+        let profileHomes = PathConstants.antigravityProfileHomes
+        if !profileHomes.isEmpty {
+            for subDir in ["projects", "plans"] {
+                try? fm.createDirectory(at: primaryClaudeDir.appendingPathComponent(subDir, isDirectory: true), withIntermediateDirectories: true)
+            }
+            for profHome in profileHomes {
+                let profClaudeDir = profHome.appendingPathComponent(".claude", isDirectory: true)
+                try? fm.createDirectory(at: profClaudeDir, withIntermediateDirectories: true)
+                for item in ["skills", "CLAUDE.md", "hooks", "settings.json", "projects", "plans"] {
+                    let srcItem = primaryClaudeDir.appendingPathComponent(item)
+                    let dstItem = profClaudeDir.appendingPathComponent(item)
+                    guard fm.fileExists(atPath: srcItem.path) || isSymlink(at: srcItem) else { continue }
+                    if isSymlink(at: dstItem) {
+                        if (try? fm.destinationOfSymbolicLink(atPath: dstItem.path)) != srcItem.path {
+                            try? fm.removeItem(at: dstItem)
+                            try? fm.createSymbolicLink(at: dstItem, withDestinationURL: srcItem)
+                        }
+                    } else if !fm.fileExists(atPath: dstItem.path) {
                         try? fm.createSymbolicLink(at: dstItem, withDestinationURL: srcItem)
                     }
-                } else if !fm.fileExists(atPath: dstItem.path) {
-                    try? fm.createSymbolicLink(at: dstItem, withDestinationURL: srcItem)
                 }
             }
+        }
+
+        if !failures.isEmpty {
+            throw SyncEngineError.partialFailure(failures)
         }
     }
 
     public func syncClaudeGlobalPlugins(allPlugins: [PluginDefinition], enabledPluginIds: Set<String>) {
+        do {
+            try performSyncClaudeGlobalPlugins(allPlugins: allPlugins, enabledPluginIds: enabledPluginIds)
+        } catch {
+            recordSyncError("syncClaudeGlobalPlugins failed: \(error.localizedDescription)")
+        }
+    }
+
+    private func performSyncClaudeGlobalPlugins(allPlugins: [PluginDefinition], enabledPluginIds: Set<String>) throws {
         let claudeSkillsDir = PathConstants.claudeGlobalSkillsDirectory
         let vaultPluginsDir = PathConstants.vaultPluginsDirectory
-        try? fm.createDirectory(at: claudeSkillsDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: claudeSkillsDir, withIntermediateDirectories: true)
 
-        let oauthURLs = loadOAuthServerURLs()
-        var oauthBackedIds: Set<String> = []
-        var pluginClaudeServers: [String: [String: Any]] = [:]
+        var failures: [String] = []
 
         for plugin in allPlugins where PathConstants.isSafeResourceId(plugin.id) {
             let vaultPluginURL = vaultPluginsDir.appendingPathComponent(plugin.id)
@@ -512,66 +917,81 @@ public actor SyncEngine {
                     let subSkillId = subSkillURL.lastPathComponent
                     guard PathConstants.isSafeResourceId(subSkillId), subSkillId != "synced" else { continue }
                     let targetURL = claudeSkillsDir.appendingPathComponent(subSkillId)
-                    if enabledPluginIds.contains(plugin.id) {
-                        if isSymlink(at: targetURL) {
-                            let symlinkDest = try? fm.destinationOfSymbolicLink(atPath: targetURL.path)
-                            if symlinkDest != subSkillURL.path {
-                                try? fm.removeItem(at: targetURL)
-                                try? fm.createSymbolicLink(at: targetURL, withDestinationURL: subSkillURL)
+                    do {
+                        if enabledPluginIds.contains(plugin.id) {
+                            if isSymlink(at: targetURL) {
+                                let symlinkDest = try? fm.destinationOfSymbolicLink(atPath: targetURL.path)
+                                if symlinkDest != subSkillURL.path {
+                                    try fm.removeItem(at: targetURL)
+                                    try fm.createSymbolicLink(at: targetURL, withDestinationURL: subSkillURL)
+                                }
+                            } else if !fm.fileExists(atPath: targetURL.path) {
+                                try fm.createSymbolicLink(at: targetURL, withDestinationURL: subSkillURL)
                             }
-                        } else if !fm.fileExists(atPath: targetURL.path) {
-                            try? fm.createSymbolicLink(at: targetURL, withDestinationURL: subSkillURL)
+                        } else {
+                            if let symlinkDest = try? fm.destinationOfSymbolicLink(atPath: targetURL.path),
+                               symlinkDest == subSkillURL.path {
+                                try fm.removeItem(at: targetURL)
+                            }
                         }
-                    } else {
-                        if let symlinkDest = try? fm.destinationOfSymbolicLink(atPath: targetURL.path),
-                           symlinkDest == subSkillURL.path {
-                            try? fm.removeItem(at: targetURL)
-                        }
-                    }
-                }
-            }
-
-            // 2. Plugin bundled MCP servers -> ~/.claude.json
-            let pluginMCPFile = sourcePluginURL.appendingPathComponent("mcp_config.json")
-            if let data = try? Data(contentsOf: pluginMCPFile),
-               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let pluginServers = json["mcpServers"] as? [String: [String: Any]] {
-                for (serverId, rawConfig) in pluginServers where PathConstants.isSafeResourceId(serverId) {
-                    if enabledPluginIds.contains(plugin.id) {
-                        let converted = convertToClaudeMCPConfig(rawConfig, oauthServerURLs: oauthURLs)
-                        if converted["headersHelper"] != nil {
-                            oauthBackedIds.insert(serverId)
-                        }
-                        pluginClaudeServers[serverId] = converted
+                    } catch {
+                        failures.append("Sync Claude plugin skill '\(subSkillId)': \(error.localizedDescription)")
                     }
                 }
             }
         }
 
-        if !oauthBackedIds.isEmpty {
+        // 2. Plugin bundled MCP servers -> ~/.claude.json (both add enabled AND remove disabled plugin MCPs).
+        // When preceded by syncGlobalConfig, ~/.claude.json already contains the exact merged dictionary so this performs 0 writes.
+        let oauthURLs = loadOAuthServerURLs()
+        let pluginResult = collectEnabledPluginClaudeServers(
+            allPlugins: allPlugins,
+            enabledPluginIds: enabledPluginIds,
+            oauthURLs: oauthURLs
+        )
+        let standaloneActiveIds = enabledStandaloneGlobalMCPServerIds()
+        let serverIdsToRemove = pluginResult.disabledIds.subtracting(standaloneActiveIds)
+
+        if !pluginResult.oauthBackedIds.isEmpty {
             ensureClaudeEnvironment()
-            clearStaleNeedsAuthCache(forServerIds: oauthBackedIds)
+            clearStaleNeedsAuthCache(forServerIds: pluginResult.oauthBackedIds)
         }
 
-        if !pluginClaudeServers.isEmpty {
+        if !pluginResult.servers.isEmpty || !serverIdsToRemove.isEmpty {
             for configFile in PathConstants.allClaudeConfigFiles {
                 let claudeConfigURL = configFile.resolvingSymlinksInPath()
-                var rootDict: [String: Any] = [:]
-                if let existingData = try? Data(contentsOf: claudeConfigURL),
-                   let existingJSON = try? JSONSerialization.jsonObject(with: existingData) as? [String: Any] {
-                    rootDict = existingJSON
-                }
-                var claudeServers = (rootDict["mcpServers"] as? [String: Any]) ?? [:]
-                for (serverId, converted) in pluginClaudeServers {
-                    claudeServers[serverId] = converted
-                }
-                guard (rootDict["mcpServers"] as? NSDictionary) != (claudeServers as NSDictionary) else { continue }
-                rootDict["mcpServers"] = claudeServers
-                if let data = try? JSONSerialization.data(withJSONObject: rootDict, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]) {
-                    try? PathConstants.writeSecureData(data, to: claudeConfigURL, permissions: 0o600, preserveExistingPermissions: true)
+                do {
+                    try FileLock.withFileLock(at: claudeConfigURL) {
+                        var rootDict: [String: Any] = [:]
+                        if let existingData = try? Data(contentsOf: claudeConfigURL),
+                           let existingJSON = try? JSONSerialization.jsonObject(with: existingData) as? [String: Any] {
+                            rootDict = existingJSON
+                        }
+                        var claudeServers = (rootDict["mcpServers"] as? [String: Any]) ?? [:]
+                        for removedId in serverIdsToRemove {
+                            claudeServers.removeValue(forKey: removedId)
+                        }
+                        for (serverId, converted) in pluginResult.servers {
+                            claudeServers[serverId] = converted
+                        }
+                        guard (rootDict["mcpServers"] as? NSDictionary) != (claudeServers as NSDictionary) else { return }
+                        rootDict["mcpServers"] = claudeServers
+                        let data = try JSONSerialization.data(withJSONObject: rootDict, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+                        try PathConstants.writeSecureData(data, to: claudeConfigURL, permissions: 0o600, preserveExistingPermissions: true)
+                    }
+                } catch {
+                    failures.append("Update Claude config \(claudeConfigURL.lastPathComponent) for plugins: \(error.localizedDescription)")
                 }
             }
+        }
+
+        // Also remove disabled plugin MCPs from OpenCode if OpenCode is installed
+        if !serverIdsToRemove.isEmpty {
+            try? removeFromOpenCodeConfig(serverIds: serverIdsToRemove)
+        }
+
+        if !failures.isEmpty {
+            throw SyncEngineError.partialFailure(failures)
         }
     }
 }
-

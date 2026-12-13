@@ -218,8 +218,15 @@ final class V1_0_1AuditRegressionTests: XCTestCase {
         await syncEngine.purgeSkillCompletely(id: "shared-skill", allProjects: [proj])
         try await syncEngine.purgeServerCompletely(id: "demo", allProjects: [proj])
 
-        XCTAssertTrue(fm.fileExists(atPath: physicalClaudeSkill.appendingPathComponent("SKILL.md").path))
-        XCTAssertEqual(try String(contentsOf: physicalClaudeSkill.appendingPathComponent("SKILL.md"), encoding: .utf8), "Physical Claude skill")
+        // Differing physical global skill in ~/.claude/skills is safely archived to backups/disabled-skill-conflicts/
+        // on disable so the disabled skill actually deactivates without data loss.
+        XCTAssertFalse(fm.fileExists(atPath: physicalClaudeSkill.path), "Disabled physical global skill owned by Vault must deactivate")
+        let conflictsDir = PathConstants.vaultBackupsDirectory.appendingPathComponent("disabled-skill-conflicts", isDirectory: true)
+        let archivedDirs = (try? fm.contentsOfDirectory(at: conflictsDir, includingPropertiesForKeys: nil)) ?? []
+        let backedUpSkill = try XCTUnwrap(archivedDirs.first { $0.lastPathComponent.contains("claude_shared-skill") })
+        XCTAssertEqual(try String(contentsOf: backedUpSkill.appendingPathComponent("SKILL.md"), encoding: .utf8), "Physical Claude skill")
+
+        // Committed repo-local project skill & ~/.local/share MCP data must NEVER be removed
         XCTAssertTrue(fm.fileExists(atPath: committedSkill.appendingPathComponent("SKILL.md").path))
         XCTAssertEqual(try String(contentsOf: committedSkill.appendingPathComponent("SKILL.md"), encoding: .utf8), "Committed repo skill")
         XCTAssertTrue(fm.fileExists(atPath: localShareMarker.path), "purgeServerCompletely must never delete ~/.local/share/<id>-mcp")
