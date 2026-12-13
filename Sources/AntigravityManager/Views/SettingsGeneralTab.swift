@@ -1,9 +1,69 @@
 import SwiftUI
+import AppKit
+import Carbon.HIToolbox
 import ServiceManagement
+
+@MainActor
+private final class ShortcutEventMonitorBox {
+    private nonisolated(unsafe) var eventMonitor: Any?
+
+    deinit {
+        if let monitor = eventMonitor {
+            NSEvent.removeMonitor(monitor)
+        }
+    }
+
+    func install(
+        handler: @escaping @MainActor (_ isKeyDown: Bool, _ keyCode: UInt32, _ carbonModifiers: UInt32) -> Bool
+    ) {
+        remove()
+        eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { event in
+            let isKeyDown = (event.type == .keyDown)
+            let isFlagsChanged = (event.type == .flagsChanged)
+            guard isKeyDown || isFlagsChanged else { return event }
+
+            let keyCode = isKeyDown ? UInt32(event.keyCode) : 0
+            let relevantFlags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            let carbonMods = GlobalHotkeyShortcut.carbonModifiers(from: relevantFlags)
+
+            let shouldConsume = MainActor.assumeIsolated {
+                handler(isKeyDown, keyCode, carbonMods)
+            }
+            return shouldConsume ? nil : event
+        }
+    }
+
+    func remove() {
+        if let monitor = eventMonitor {
+            NSEvent.removeMonitor(monitor)
+            eventMonitor = nil
+        }
+    }
+}
 
 public struct SettingsGeneralTab: View {
     @Bindable var state: AppState
-    @State private var launchManager = LaunchAtLoginManager.shared
+    private let launchManager = LaunchAtLoginManager.shared
+    private let hotkeyManager = GlobalHotkeyManager.shared
+
+    @State private var isRecordingShortcut = false
+    @State private var liveModifierSymbols = ""
+    @State private var shortcutValidationMessage: String? = nil
+    @State private var isHoveringRecorder = false
+    @State private var monitorBox = ShortcutEventMonitorBox()
+
+    private static let modifierKeyCodes: Set<Int> = [
+        kVK_Command,
+        kVK_RightCommand,
+        kVK_Shift,
+        kVK_RightShift,
+        kVK_Option,
+        kVK_RightOption,
+        kVK_Control,
+        kVK_RightControl,
+        kVK_CapsLock,
+        kVK_Function
+    ]
 
     public init(state: AppState) {
         self.state = state
@@ -11,144 +71,382 @@ public struct SettingsGeneralTab: View {
 
     public var body: some View {
         Form {
-            Section {
-                VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
-                    HStack(spacing: DesignTokens.Spacing.xs) {
-                        Image(systemName: "power")
-                            .foregroundStyle(DesignTokens.secondary)
-                        Text("Launch at Login (App Review Guideline 2.4.5)")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(DesignTokens.ink)
-                    }
-
-                    Text("Starts agymg automatically in the menu bar when you sign in to macOS, keeping your Vault sync engine and status popover available at a glance.")
-                        .font(.system(size: 11))
-                        .foregroundStyle(DesignTokens.inkSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    HStack(spacing: DesignTokens.Spacing.sm) {
-                        Toggle("Launch at login", isOn: Binding(
-                            get: { launchManager.isEnabled },
-                            set: { launchManager.isEnabled = $0 }
-                        ))
-                        .toggleStyle(.switch)
-                        .controlSize(.small)
-
-                        Spacer()
-
-                        statusBadge(for: launchManager.status)
-                    }
-                    .padding(.top, DesignTokens.Spacing.xxs)
-
-                    if launchManager.status == .requiresApproval {
-                        HStack(spacing: DesignTokens.Spacing.xs) {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .foregroundStyle(DesignTokens.tierOrange)
-                            Text("Approval required in macOS System Settings.")
-                                .font(.system(size: 11))
-                                .foregroundStyle(DesignTokens.tierOrange)
-                            Spacer()
-                            Button("Open Login Items…") {
-                                launchManager.openSystemLoginItemsSettings()
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                        }
-                        .padding(DesignTokens.Spacing.xs)
-                        .background(DesignTokens.tierOrange.opacity(0.1))
-                        .clipShape(RoundedRectangle(cornerRadius: DesignTokens.CornerRadius.sm))
-                    }
-
-                    if launchManager.status == .notFound {
-                        HStack(spacing: DesignTokens.Spacing.xs) {
-                            Image(systemName: "info.circle.fill")
-                                .foregroundStyle(DesignTokens.inkTertiary)
-                            Text("Install agymg.app into /Applications (or run `agymg install-app`) to enable Launch at Login.")
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(DesignTokens.inkSecondary)
-                        }
-                        .padding(DesignTokens.Spacing.xs)
-                        .background(DesignTokens.surfaceContainer)
-                        .clipShape(RoundedRectangle(cornerRadius: DesignTokens.CornerRadius.sm))
-                    }
-
-                    if let error = launchManager.lastErrorMessage {
-                        HStack(spacing: DesignTokens.Spacing.xxs) {
-                            Image(systemName: "exclamationmark.circle")
-                                .foregroundStyle(DesignTokens.Colors.statusError)
-                            Text(error)
-                                .font(.system(size: 10))
-                                .foregroundStyle(DesignTokens.Colors.statusError)
-                        }
-                    }
-                }
-                .padding(.vertical, DesignTokens.Spacing.xs)
-            } header: {
-                Text("System Startup")
-            }
-
-            Section {
-                VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
-                    HStack {
-                        Text("Control Center Shortcut:")
-                            .font(.system(size: 12))
-                            .foregroundStyle(DesignTokens.ink)
-                        Spacer()
-                        Text("⌘0")
-                            .font(.system(size: 11, design: .monospaced))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(DesignTokens.surfaceContainer)
-                            .clipShape(RoundedRectangle(cornerRadius: 4))
-                    }
-
-                    Text("Press ⌘0 inside the app to bring the Control Center window to the front.")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(DesignTokens.inkTertiary)
-                }
-                .padding(.vertical, DesignTokens.Spacing.xxs)
-            } header: {
-                Text("Keyboard Shortcuts")
-            }
+            startupAndPresenceSection
+            quickSwitcherSection
+            workflowAndNotificationsSection
         }
         .formStyle(.grouped)
         .onAppear {
             launchManager.refresh()
         }
+        .onDisappear {
+            stopRecordingShortcut()
+        }
+        .onChange(of: hotkeyManager.isEnabled) { _, enabled in
+            if !enabled {
+                stopRecordingShortcut()
+            }
+        }
     }
 
-    private func statusBadge(for status: SMAppService.Status) -> some View {
-        HStack(spacing: 4) {
+    // MARK: - Startup & Presence
+
+    private var startupAndPresenceSection: some View {
+        Section("Startup & Presence") {
+            VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
+                Toggle(isOn: Binding(
+                    get: { launchManager.isEnabled },
+                    set: { launchManager.isEnabled = $0 }
+                )) {
+                    VStack(alignment: .leading, spacing: DesignTokens.Spacing.xxs) {
+                        HStack(spacing: DesignTokens.Spacing.xs) {
+                            Text("Launch at Login")
+                                .font(DesignTokens.Typography.rowTitle)
+                                .foregroundStyle(DesignTokens.ink)
+                            if launchManager.status == .requiresApproval {
+                                statusPill("Approval Needed", color: DesignTokens.Colors.statusWarning)
+                            }
+                        }
+                        Text("Start agymg automatically in the menu bar when you sign in to macOS.")
+                            .font(DesignTokens.Typography.rowSubtitle)
+                            .foregroundStyle(DesignTokens.inkSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .toggleStyle(.switch)
+                .accessibilityLabel("Launch at Login")
+
+                if launchManager.status == .requiresApproval {
+                    HStack(spacing: DesignTokens.Spacing.xs) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(DesignTokens.Colors.statusWarning)
+                        Text("Allow agymg in System Settings → Login Items to finish enabling.")
+                            .font(DesignTokens.Typography.meta)
+                            .foregroundStyle(DesignTokens.ink)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: DesignTokens.Spacing.xs)
+                        Button("Open Login Items…") {
+                            launchManager.openSystemLoginItemsSettings()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .help("Open Login Items in macOS System Settings")
+                        .accessibilityLabel("Open System Settings Login Items")
+                    }
+                    .padding(DesignTokens.Spacing.xs)
+                    .background(DesignTokens.Colors.statusWarningBg)
+                    .clipShape(RoundedRectangle(cornerRadius: DesignTokens.CornerRadius.pillRadius, style: .continuous))
+                }
+
+                if launchManager.status == .notFound {
+                    HStack(spacing: DesignTokens.Spacing.xs) {
+                        Image(systemName: "info.circle")
+                            .font(.system(size: 12))
+                            .foregroundStyle(DesignTokens.inkSecondary)
+                        Text("Move agymg.app into /Applications (or run `agymg install-app`) to enable Launch at Login.")
+                            .font(DesignTokens.Typography.meta)
+                            .foregroundStyle(DesignTokens.inkSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(DesignTokens.Spacing.xs)
+                    .background(DesignTokens.surfaceContainer)
+                    .clipShape(RoundedRectangle(cornerRadius: DesignTokens.CornerRadius.pillRadius, style: .continuous))
+                }
+
+                if let error = launchManager.lastErrorMessage {
+                    HStack(spacing: DesignTokens.Spacing.xs) {
+                        Image(systemName: "exclamationmark.circle")
+                            .font(.system(size: 12))
+                            .foregroundStyle(DesignTokens.Colors.statusError)
+                        Text(error)
+                            .font(DesignTokens.Typography.meta)
+                            .foregroundStyle(DesignTokens.Colors.statusError)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+
+            Toggle(isOn: $state.showDockIconWhenClosed) {
+                VStack(alignment: .leading, spacing: DesignTokens.Spacing.xxs) {
+                    Text("Show Dock Icon When Closed")
+                        .font(DesignTokens.Typography.rowTitle)
+                        .foregroundStyle(DesignTokens.ink)
+                    Text("Keep agymg quietly in the menu bar when Control Center is closed.")
+                        .font(DesignTokens.Typography.rowSubtitle)
+                        .foregroundStyle(DesignTokens.inkSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .toggleStyle(.switch)
+            .accessibilityLabel("Show Dock Icon When Closed")
+        }
+    }
+
+    // MARK: - Global Quick-Switcher
+
+    private var quickSwitcherSection: some View {
+        Section("Global Quick-Switcher") {
+            Toggle(isOn: Binding(
+                get: { hotkeyManager.isEnabled },
+                set: { hotkeyManager.setEnabled($0) }
+            )) {
+                VStack(alignment: .leading, spacing: DesignTokens.Spacing.xxs) {
+                    Text("Enable Global Shortcut")
+                        .font(DesignTokens.Typography.rowTitle)
+                        .foregroundStyle(DesignTokens.ink)
+                    Text("Summon the Quick-Switcher HUD from any app to toggle MCPs, skills, and workspaces.")
+                        .font(DesignTokens.Typography.rowSubtitle)
+                        .foregroundStyle(DesignTokens.inkSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .toggleStyle(.switch)
+            .accessibilityLabel("Enable Global Shortcut")
+
+            VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
+                HStack(spacing: DesignTokens.Spacing.xs) {
+                    VStack(alignment: .leading, spacing: DesignTokens.Spacing.xxs) {
+                        Text("Quick-Switcher Shortcut")
+                            .font(DesignTokens.Typography.rowTitle)
+                            .foregroundStyle(hotkeyManager.isEnabled ? DesignTokens.ink : DesignTokens.inkSecondary)
+                        Text(isRecordingShortcut
+                             ? "Press your new shortcut (Esc to cancel)."
+                             : "Click the shortcut pill to record a custom combination.")
+                            .font(DesignTokens.Typography.rowSubtitle)
+                            .foregroundStyle(isRecordingShortcut ? Color.accentColor : DesignTokens.inkSecondary)
+                    }
+
+                    Spacer(minLength: DesignTokens.Spacing.xs)
+
+                    shortcutRecorderButton
+
+                    Button("Reset") {
+                        stopRecordingShortcut()
+                        shortcutValidationMessage = nil
+                        hotkeyManager.resetToDefault()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(!hotkeyManager.isEnabled || hotkeyManager.shortcut == .defaultShortcut)
+                    .help("Reset shortcut to default (\(GlobalHotkeyShortcut.defaultShortcut.displayString))")
+                    .accessibilityLabel("Reset Global Shortcut to \(GlobalHotkeyShortcut.defaultShortcut.displayString)")
+                }
+
+                if let validationMessage = shortcutValidationMessage {
+                    HStack(spacing: DesignTokens.Spacing.xxs) {
+                        Image(systemName: "exclamationmark.triangle")
+                            .font(.system(size: 11))
+                            .foregroundStyle(DesignTokens.Colors.statusWarning)
+                        Text(validationMessage)
+                            .font(DesignTokens.Typography.meta)
+                            .foregroundStyle(DesignTokens.Colors.statusWarning)
+                    }
+                } else if hotkeyManager.isEnabled && !hotkeyManager.isPaused && hotkeyManager.lastRegistrationStatus != noErr {
+                    HStack(spacing: DesignTokens.Spacing.xxs) {
+                        Image(systemName: "exclamationmark.circle")
+                            .font(.system(size: 11))
+                            .foregroundStyle(DesignTokens.Colors.statusError)
+                        Text("Shortcut \(hotkeyManager.shortcut.displayString) may conflict with another app. Try recording a different combination.")
+                            .font(DesignTokens.Typography.meta)
+                            .foregroundStyle(DesignTokens.Colors.statusError)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+        }
+    }
+
+    private var shortcutRecorderButton: some View {
+        Button {
+            if isRecordingShortcut {
+                stopRecordingShortcut()
+            } else {
+                startRecordingShortcut()
+            }
+        } label: {
+            HStack(spacing: DesignTokens.Spacing.xxs) {
+                if isRecordingShortcut {
+                    Circle()
+                        .fill(Color.accentColor)
+                        .frame(width: 6, height: 6)
+                    Text(liveModifierSymbols.isEmpty ? "Type shortcut…" : "\(liveModifierSymbols)…")
+                        .font(DesignTokens.Typography.metaMonospaced)
+                        .foregroundStyle(Color.accentColor)
+                } else {
+                    Text(hotkeyManager.shortcut.displayString)
+                        .font(DesignTokens.Typography.metaMonospaced)
+                        .foregroundStyle(hotkeyManager.isEnabled ? DesignTokens.ink : DesignTokens.inkTertiary)
+                }
+            }
+            .frame(minWidth: 108, minHeight: 24)
+            .padding(.horizontal, DesignTokens.Spacing.xs)
+            .background(
+                RoundedRectangle(cornerRadius: DesignTokens.CornerRadius.pillRadius, style: .continuous)
+                    .fill(
+                        isRecordingShortcut
+                            ? Color.accentColor.opacity(0.12)
+                            : (isHoveringRecorder && hotkeyManager.isEnabled
+                                ? Color(nsColor: .controlBackgroundColor)
+                                : Color(nsColor: .textBackgroundColor))
+                    )
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: DesignTokens.CornerRadius.pillRadius, style: .continuous)
+                    .strokeBorder(
+                        isRecordingShortcut
+                            ? Color.accentColor
+                            : (isHoveringRecorder && hotkeyManager.isEnabled
+                                ? Color.accentColor.opacity(0.55)
+                                : Color(nsColor: .separatorColor)),
+                        lineWidth: isRecordingShortcut ? 1.5 : 1
+                    )
+            )
+        }
+        .buttonStyle(.plain)
+        .disabled(!hotkeyManager.isEnabled)
+        .onHover { hovering in
+            isHoveringRecorder = hovering
+        }
+        .help(isRecordingShortcut
+              ? "Press a modifier + key to save, or click to cancel"
+              : "Click to record a new Quick-Switcher shortcut")
+        .accessibilityLabel(isRecordingShortcut
+                            ? "Recording Quick-Switcher Shortcut"
+                            : "Quick-Switcher Shortcut \(hotkeyManager.shortcut.displayString)")
+    }
+
+    // MARK: - Shortcut Recorder Lifecycle
+
+    private func startRecordingShortcut() {
+        guard !isRecordingShortcut else { return }
+        isRecordingShortcut = true
+        liveModifierSymbols = ""
+        shortcutValidationMessage = nil
+        hotkeyManager.pauseForRecording()
+
+        monitorBox.install { isKeyDown, keyCode, carbonMods in
+            handleCapturedKeyEvent(isKeyDown: isKeyDown, keyCode: keyCode, carbonModifiers: carbonMods)
+        }
+    }
+
+    private func stopRecordingShortcut() {
+        monitorBox.remove()
+        let wasRecording = isRecordingShortcut
+        isRecordingShortcut = false
+        liveModifierSymbols = ""
+        if wasRecording || hotkeyManager.isPaused {
+            hotkeyManager.resumeAfterRecording()
+        }
+    }
+
+    private func handleCapturedKeyEvent(
+        isKeyDown: Bool,
+        keyCode: UInt32,
+        carbonModifiers: UInt32
+    ) -> Bool {
+        guard isRecordingShortcut else { return false }
+
+        if !isKeyDown {
+            liveModifierSymbols = Self.formatModifiers(carbonModifiers)
+            return false
+        }
+
+        if Self.modifierKeyCodes.contains(Int(keyCode)) {
+            return true
+        }
+
+        if keyCode == UInt32(kVK_Escape) && carbonModifiers == 0 {
+            shortcutValidationMessage = nil
+            stopRecordingShortcut()
+            return true
+        }
+
+        let candidate = GlobalHotkeyShortcut(keyCode: keyCode, carbonModifiers: carbonModifiers)
+        guard candidate.isValid else {
+            shortcutValidationMessage = "Include ⌃ Control, ⌥ Option, or ⌘ Command with a key."
+            return true
+        }
+
+        shortcutValidationMessage = nil
+        hotkeyManager.updateShortcut(candidate)
+        stopRecordingShortcut()
+        return true
+    }
+
+    private static func formatModifiers(_ carbonModifiers: UInt32) -> String {
+        var result = ""
+        if (carbonModifiers & UInt32(controlKey)) != 0 { result += "⌃" }
+        if (carbonModifiers & UInt32(optionKey)) != 0 { result += "⌥" }
+        if (carbonModifiers & UInt32(shiftKey)) != 0 { result += "⇧" }
+        if (carbonModifiers & UInt32(cmdKey)) != 0 { result += "⌘" }
+        return result
+    }
+
+    // MARK: - Workflow & Notifications
+
+    private var workflowAndNotificationsSection: some View {
+        Section("Workflow & Notifications") {
+            Toggle(isOn: $state.notifyOnAgentAttention) {
+                VStack(alignment: .leading, spacing: DesignTokens.Spacing.xxs) {
+                    Text("Notify when an agent waits for approval")
+                        .font(DesignTokens.Typography.rowTitle)
+                        .foregroundStyle(DesignTokens.ink)
+                    Text("Send a macOS notification when Antigravity, Claude Code, or OpenCode pauses for your input.")
+                        .font(DesignTokens.Typography.rowSubtitle)
+                        .foregroundStyle(DesignTokens.inkSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .toggleStyle(.switch)
+            .accessibilityLabel("Notify when an agent waits for approval")
+
+            Toggle(isOn: $state.autoFollowWorkspace) {
+                VStack(alignment: .leading, spacing: DesignTokens.Spacing.xxs) {
+                    Text("Auto-follow active IDE / Terminal")
+                        .font(DesignTokens.Typography.rowTitle)
+                        .foregroundStyle(DesignTokens.ink)
+                    Text("Automatically focus the repository open in your active editor or terminal.")
+                        .font(DesignTokens.Typography.rowSubtitle)
+                        .foregroundStyle(DesignTokens.inkSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .toggleStyle(.switch)
+            .accessibilityLabel("Auto-follow active IDE or Terminal")
+
+            Picker(selection: $state.preferredTerminal) {
+                ForEach(PreferredTerminal.allCases) { terminal in
+                    Text(terminal == .auto ? "Auto" : terminal.displayName)
+                        .tag(terminal)
+                }
+            } label: {
+                VStack(alignment: .leading, spacing: DesignTokens.Spacing.xxs) {
+                    Text("Preferred Terminal")
+                        .font(DesignTokens.Typography.rowTitle)
+                        .foregroundStyle(DesignTokens.ink)
+                    Text("Used when opening a repository in your terminal from agymg.")
+                        .font(DesignTokens.Typography.rowSubtitle)
+                        .foregroundStyle(DesignTokens.inkSecondary)
+                }
+            }
+            .pickerStyle(.menu)
+            .accessibilityLabel("Preferred Terminal")
+        }
+    }
+
+    private func statusPill(_ title: String, color: Color) -> some View {
+        HStack(spacing: DesignTokens.Spacing.xxs) {
             Circle()
-                .fill(statusColor(for: status))
+                .fill(color)
                 .frame(width: 6, height: 6)
-            Text(statusTitle(for: status))
-                .font(.system(size: 10, weight: .medium, design: .monospaced))
-                .foregroundStyle(statusColor(for: status))
+            Text(title)
+                .font(DesignTokens.Typography.metaMedium)
+                .foregroundStyle(color)
         }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 2)
-        .background(statusColor(for: status).opacity(0.12))
+        .padding(.horizontal, DesignTokens.Spacing.xs)
+        .padding(.vertical, DesignTokens.Spacing.xxs)
+        .background(color.opacity(0.12))
         .clipShape(Capsule())
-    }
-
-    private func statusColor(for status: SMAppService.Status) -> Color {
-        switch status {
-        case .enabled: return DesignTokens.secondary
-        case .requiresApproval: return DesignTokens.tierOrange
-        case .notRegistered: return DesignTokens.steel
-        case .notFound: return DesignTokens.inkTertiary
-        @unknown default: return DesignTokens.inkTertiary
-        }
-    }
-
-    private func statusTitle(for status: SMAppService.Status) -> String {
-        switch status {
-        case .enabled: return "ENABLED"
-        case .requiresApproval: return "APPROVAL NEEDED"
-        case .notRegistered: return "DISABLED"
-        case .notFound: return "UNREGISTERED"
-        @unknown default: return "UNKNOWN"
-        }
     }
 }

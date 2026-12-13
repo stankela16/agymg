@@ -1,21 +1,24 @@
 import SwiftUI
 
-/// Comprehensive Settings scene compliant with Apple HIG and App Store Review Guideline 2.4.5.
+/// Native macOS Settings window for agymg 2.0 (General, Vault & Harnesses, About).
 public struct SettingsView: View {
     @Bindable var state: AppState
     @State private var selectedTab: SettingsTab = .general
 
-    public enum SettingsTab: String, CaseIterable, Identifiable {
+    public enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
         case general = "General"
-        case vault = "Vault & Sync"
-        case compliance = "HIG & Compliance"
+        case vault = "Vault & Harnesses"
+        case about = "About"
+
+        /// Backward-compatible alias for earlier references.
+        public static let compliance: SettingsTab = .about
 
         public var id: String { rawValue }
         public var icon: String {
             switch self {
             case .general: return "gearshape"
             case .vault: return "shield.lefthalf.filled"
-            case .compliance: return "checkmark.seal"
+            case .about: return "info.circle"
             }
         }
     }
@@ -28,23 +31,22 @@ public struct SettingsView: View {
         TabView(selection: $selectedTab) {
             SettingsGeneralTab(state: state)
                 .tabItem {
-                    Label("General", systemImage: "gearshape")
+                    Label(SettingsTab.general.rawValue, systemImage: SettingsTab.general.icon)
                 }
                 .tag(SettingsTab.general)
 
             SettingsVaultTab(state: state)
                 .tabItem {
-                    Label("Vault & Sync", systemImage: "shield.lefthalf.filled")
+                    Label(SettingsTab.vault.rawValue, systemImage: SettingsTab.vault.icon)
                 }
                 .tag(SettingsTab.vault)
 
             SettingsComplianceTab()
                 .tabItem {
-                    Label("About & HIG", systemImage: "checkmark.seal")
+                    Label(SettingsTab.about.rawValue, systemImage: SettingsTab.about.icon)
                 }
-                .tag(SettingsTab.compliance)
+                .tag(SettingsTab.about)
         }
-        .frame(width: 540, height: 420)
-        .padding(DesignTokens.Spacing.md)
+        .frame(width: 580, height: 480)
     }
 }

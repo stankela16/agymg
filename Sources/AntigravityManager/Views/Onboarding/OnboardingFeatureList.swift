@@ -6,24 +6,24 @@ public struct OnboardingFeatureList: View {
     public var body: some View {
         VStack(spacing: DesignTokens.Spacing.xs) {
             OnboardingFeatureRow(
-                icon: "sparkles",
+                icon: "folder.badge.gearshape",
                 iconColor: DesignTokens.secondary,
-                title: "Automatic Workspace Discovery",
-                description: "Detects git repositories in your chosen projects folder and imports existing Claude Code & Antigravity setups automatically."
+                title: "Automatic Repository Discovery",
+                description: "Finds your local git repositories and imports existing Antigravity, Claude Code, and OpenCode setups automatically."
             )
             OnboardingFeatureRow(
-                icon: "shield.lefthalf.filled",
-                iconColor: DesignTokens.primary,
-                title: "Per-Project MCP & Skill Isolation",
-                description: "Loads only the tools each repository needs, keeping context windows lean and protecting tokens in .gitignore."
+                icon: "slider.horizontal.3",
+                iconColor: DesignTokens.Colors.statusSuccess,
+                title: "Per-Project Tool Isolation",
+                description: "Enable only the MCP servers and skills each repository needs, keeping context windows lean and git status clean."
             )
             OnboardingFeatureRow(
-                icon: "lock.shield",
+                icon: "arrow.triangle.2.circlepath",
                 iconColor: DesignTokens.tierOrange,
-                title: "Persistent Security-Scoped Bookmark",
-                description: "Remembers folder permission natively on macOS so you never get repeated system permission prompts."
+                title: "One Vault, Every Harness",
+                description: "Configure tools once in your Master Vault — agymg keeps Antigravity, Claude Code, and OpenCode in sync automatically."
             )
         }
-        .frame(maxWidth: 540)
+        .frame(maxWidth: 520)
     }
 }

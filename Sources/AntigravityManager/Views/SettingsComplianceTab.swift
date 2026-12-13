@@ -1,77 +1,84 @@
 import SwiftUI
+import AppKit
 
+/// Clean native macOS About tab (retains `SettingsComplianceTab` type name for compatibility).
 public struct SettingsComplianceTab: View {
+    private static let repositoryURL = URL(string: "https://github.com/stankela16/agymg")
+
     public init() {}
 
     public var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: DesignTokens.Spacing.md) {
-                HStack(spacing: DesignTokens.Spacing.sm) {
-                    AppLogoView(size: 36, cornerRadius: 8)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("agymg — Antigravity & Claude Code Manager")
-                            .font(.system(size: 15, weight: .bold))
-                            .foregroundStyle(DesignTokens.ink)
-                        Text("Version \(CLIRunner.currentVersion) • Native macOS Control Center (MIT License)")
-                            .font(.system(size: 11))
-                            .foregroundStyle(DesignTokens.inkTertiary)
-                    }
-                    Spacer()
-                }
+        VStack(spacing: DesignTokens.Spacing.md) {
+            Spacer(minLength: DesignTokens.Spacing.md)
 
-                Divider()
+            AppLogoView(size: 64, cornerRadius: 14)
 
-                Text("macOS Architecture & Design Standards")
-                    .font(.system(size: 13, weight: .semibold))
+            VStack(spacing: DesignTokens.Spacing.xxs) {
+                Text("agymg")
+                    .font(.system(size: 20, weight: .bold))
                     .foregroundStyle(DesignTokens.ink)
 
-                VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
-                    complianceRow(
-                        title: "Apple HIG Menu Bar (.commands)",
-                        desc: "Full macOS menu hierarchy (App, File, Edit, View, Window, Help) with keyboard shortcuts (⌘S, ⌘O, ⌘R, ⌘1–5), ellipses for dialogs, and native checkmarks.",
-                        icon: "menubar.rectangle"
-                    )
-                    complianceRow(
-                        title: "HIG Toolbars & Zero-Lag Views",
-                        desc: "Declarative SwiftUI views backed by @Observable state with zero disk I/O in body and contextual .help tooltips across interactive controls.",
-                        icon: "character.textbox"
-                    )
-                    complianceRow(
-                        title: "Bjango Menu Bar Extra Standards",
-                        desc: "18pt monochrome template icon with automatic Light/Dark vibrancy, 8pt spatial grid popover, and native macOS materials.",
-                        icon: "square.fill.text.grid.1x2"
-                    )
-                    complianceRow(
-                        title: "Transparent Login Item Management",
-                        desc: "Explicit user opt-in Launch at Login via Apple's SMAppService.mainApp API with no hidden background daemons.",
-                        icon: "shield.checkered"
-                    )
-                }
-
-                Spacer()
-            }
-            .padding(DesignTokens.Spacing.md)
-        }
-    }
-
-    private func complianceRow(title: String, desc: String, icon: String) -> some View {
-        HStack(alignment: .top, spacing: DesignTokens.Spacing.xs) {
-            Image(systemName: icon)
-                .font(.system(size: 13))
-                .foregroundStyle(DesignTokens.secondary)
-                .frame(width: 20)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(DesignTokens.ink)
-                Text(desc)
-                    .font(.system(size: 10))
+                Text("Version \(PathConstants.appVersion)")
+                    .font(DesignTokens.Typography.metaMonospaced)
                     .foregroundStyle(DesignTokens.inkSecondary)
             }
+
+            Text("Native macOS Control Plane for Antigravity, Claude Code & OpenCode")
+                .font(DesignTokens.Typography.rowTitle)
+                .foregroundStyle(DesignTokens.ink)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 420)
+
+            HStack(spacing: DesignTokens.Spacing.xs) {
+                Image(systemName: "lock.shield.fill")
+                    .font(.system(size: 12))
+                    .foregroundStyle(DesignTokens.Colors.statusSuccess)
+                Text("100% local · Zero telemetry · Zero cloud sync")
+                    .font(DesignTokens.Typography.metaMedium)
+                    .foregroundStyle(DesignTokens.inkSecondary)
+            }
+            .padding(.horizontal, DesignTokens.Spacing.sm)
+            .padding(.vertical, DesignTokens.Spacing.xs)
+            .background(Color(nsColor: .controlBackgroundColor))
+            .clipShape(Capsule())
+            .overlay(
+                Capsule()
+                    .strokeBorder(Color(nsColor: .separatorColor), lineWidth: DesignTokens.borderHairline)
+            )
+
+            HStack(spacing: DesignTokens.Spacing.sm) {
+                Button {
+                    if let url = Self.repositoryURL {
+                        NSWorkspace.shared.open(url)
+                    }
+                } label: {
+                    Label("GitHub Repository", systemImage: "arrow.up.right.square")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.regular)
+                .help("Open the agymg GitHub repository in your browser")
+                .accessibilityLabel("Open GitHub Repository")
+
+                Button {
+                    NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: PathConstants.vaultDirectory.path)
+                } label: {
+                    Label("Reveal Vault", systemImage: "folder")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.regular)
+                .help("Reveal ~/.gemini/manager-vault in Finder")
+                .accessibilityLabel("Reveal Vault in Finder")
+            }
+            .padding(.top, DesignTokens.Spacing.xs)
+
+            Spacer(minLength: DesignTokens.Spacing.md)
+
+            Text("Open source under the MIT License")
+                .font(DesignTokens.Typography.meta)
+                .foregroundStyle(DesignTokens.inkTertiary)
+                .padding(.bottom, DesignTokens.Spacing.md)
         }
-        .padding(DesignTokens.Spacing.xs)
-        .background(DesignTokens.surfaceContainerLowest)
-        .clipShape(RoundedRectangle(cornerRadius: DesignTokens.CornerRadius.sm))
-        .overlay(RoundedRectangle(cornerRadius: DesignTokens.CornerRadius.sm).strokeBorder(DesignTokens.cardBorder, lineWidth: 1))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.horizontal, DesignTokens.Spacing.xl)
     }
 }
