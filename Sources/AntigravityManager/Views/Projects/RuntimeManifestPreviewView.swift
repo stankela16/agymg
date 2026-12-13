@@ -5,19 +5,23 @@ public struct RuntimeManifestPreviewView: View {
     public let project: ProjectProfile
     public let state: AppState
 
-    @State var manifestJSON: String
+    @State var manifestJSON: String = ""
+
+    private struct ManifestInputKey: Hashable, Sendable {
+        let project: ProjectProfile
+        let servers: [MCPServerDefinition]
+    }
 
     public init(project: ProjectProfile, state: AppState) {
         self.project = project
         self.state = state
-        _manifestJSON = State(initialValue: Self.generateManifestJSON(project: project, servers: state.servers))
     }
 
-    private static let sensitiveParamKeys: Set<String> = [
+    private nonisolated static let sensitiveParamKeys: Set<String> = [
         "token", "access_token", "api_key", "apikey", "key", "secret", "password", "auth"
     ]
 
-    private static func redactURLSecrets(_ rawURL: String) -> String {
+    private nonisolated static func redactURLSecrets(_ rawURL: String) -> String {
         guard var components = URLComponents(string: rawURL),
               let items = components.queryItems, !items.isEmpty else {
             return rawURL
@@ -34,7 +38,7 @@ public struct RuntimeManifestPreviewView: View {
         return changed ? (components.string ?? rawURL) : rawURL
     }
 
-    private static func redactArgsSecrets(_ args: [Any]) -> [Any] {
+    private nonisolated static func redactArgsSecrets(_ args: [Any]) -> [Any] {
         let sensitiveFlags: Set<String> = ["--api-key", "--apikey", "--token", "--access-token", "--secret", "--password"]
         var redacted: [Any] = []
         var redactNext = false
@@ -68,7 +72,7 @@ public struct RuntimeManifestPreviewView: View {
         return redacted
     }
 
-    static func generateManifestJSON(project: ProjectProfile, servers: [MCPServerDefinition]) -> String {
+    nonisolated static func generateManifestJSON(project: ProjectProfile, servers: [MCPServerDefinition]) -> String {
         let serverMap = Dictionary(uniqueKeysWithValues: servers.map { ($0.id, $0) })
         var projectServers: [String: [String: Any]] = [:]
 
@@ -127,82 +131,98 @@ public struct RuntimeManifestPreviewView: View {
         manifestJSON = Self.generateManifestJSON(project: project, servers: state.servers)
     }
 
+    private func updateManifestAsync(project: ProjectProfile, servers: [MCPServerDefinition]) async {
+        let generated = await Task.detached(priority: .userInitiated) {
+            Self.generateManifestJSON(project: project, servers: servers)
+        }.value
+        guard !Task.isCancelled else { return }
+        manifestJSON = generated
+    }
+
     func handleRegenerate() {
         state.triggerProjectSync(project: project)
         updateManifest()
     }
 
+    private var manifestInputKey: ManifestInputKey {
+        ManifestInputKey(project: project, servers: state.servers)
+    }
+
     public var body: some View {
         VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
-            HStack {
-                HStack(spacing: 8) {
+            HStack(spacing: DesignTokens.Spacing.xs) {
+                HStack(spacing: DesignTokens.Spacing.xs) {
                     Image(systemName: "chevron.left.forwardslash.chevron.right")
-                        .font(.system(size: 11))
-                        .foregroundStyle(DesignTokens.secondary)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Color.accentColor)
+                        .accessibilityHidden(true)
                     Text("Runtime Manifest Preview")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(DesignTokens.ink)
+                        .font(DesignTokens.Typography.sectionHeader)
+                        .foregroundStyle(Color.primary)
                     Text(".agents/plugins/agy-manager/mcp_config.json")
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundStyle(DesignTokens.inkTertiary)
-                        .padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(DesignTokens.surfaceContainer)
-                        .clipShape(RoundedRectangle(cornerRadius: 4))
+                        .font(DesignTokens.Typography.code)
+                        .foregroundStyle(Color.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .padding(.horizontal, DesignTokens.Spacing.xs)
+                        .padding(.vertical, DesignTokens.Spacing.xxs)
+                        .background(Color(nsColor: .unemphasizedSelectedContentBackgroundColor))
+                        .clipShape(RoundedRectangle(cornerRadius: DesignTokens.CornerRadius.xs, style: .continuous))
                 }
 
                 Spacer()
 
-                HStack(spacing: 8) {
+                HStack(spacing: DesignTokens.Spacing.xs) {
                     Button {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(manifestJSON, forType: .string)
                     } label: {
-                        HStack(spacing: 4) {
+                        HStack(spacing: DesignTokens.Spacing.xxs) {
                             Image(systemName: "doc.on.doc")
                             Text("Copy")
                         }
-                        .font(.system(size: 10))
+                        .font(DesignTokens.Typography.metaMedium)
                     }
                     .buttonStyle(.bordered)
-                    .controlSize(.mini)
+                    .controlSize(.small)
+                    .disabled(manifestJSON.isEmpty)
                     .help("Copy runtime manifest JSON to clipboard")
+                    .accessibilityLabel("Copy runtime manifest JSON")
 
                     Button {
                         handleRegenerate()
                     } label: {
-                        HStack(spacing: 4) {
+                        HStack(spacing: DesignTokens.Spacing.xxs) {
                             Image(systemName: "arrow.clockwise")
                             Text("Regenerate")
                         }
-                        .font(.system(size: 10))
+                        .font(DesignTokens.Typography.metaMedium)
                     }
                     .buttonStyle(.bordered)
-                    .controlSize(.mini)
+                    .controlSize(.small)
                     .help("Regenerate .agents/plugins/agy-manager configuration")
+                    .accessibilityLabel("Regenerate runtime manifest")
                 }
             }
 
-            // Dark JSON box
             ScrollView(.horizontal, showsIndicators: false) {
-                Text(manifestJSON)
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(DesignTokens.Colors.codeText)
-                    .padding(12)
+                Text(manifestJSON.isEmpty ? "Generating manifest preview…" : manifestJSON)
+                    .font(DesignTokens.Typography.code)
+                    .foregroundStyle(manifestJSON.isEmpty ? Color.secondary : DesignTokens.Colors.codeText)
+                    .padding(DesignTokens.Spacing.sm)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(DesignTokens.Colors.codeBackground)
-            .clipShape(RoundedRectangle(cornerRadius: 6))
-            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(DesignTokens.Colors.codeBorder, lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: DesignTokens.CornerRadius.pillRadius, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: DesignTokens.CornerRadius.pillRadius, style: .continuous)
+                    .strokeBorder(DesignTokens.Colors.codeBorder, lineWidth: DesignTokens.borderStandard)
+            )
         }
-        .padding(12)
-        .background(DesignTokens.surfaceContainerLowest)
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(DesignTokens.cardBorder, lineWidth: 1))
-        .task(id: project) {
-            updateManifest()
-        }
-        .task(id: state.servers) {
-            updateManifest()
+        .padding(DesignTokens.Spacing.sm)
+        .nativeCardSurface(cornerRadius: DesignTokens.CornerRadius.cardRadius)
+        .task(id: manifestInputKey) {
+            await updateManifestAsync(project: project, servers: state.servers)
         }
     }
 }

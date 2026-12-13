@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 
 public struct EditMCPServerSheet: View {
     @Bindable var state: AppState
@@ -18,6 +19,13 @@ public struct EditMCPServerSheet: View {
     @State private var activateGlobally: Bool = false
     @State private var isSaving: Bool = false
 
+    // Collapsible Quick-Fill Snippet state
+    @State private var isQuickFillExpanded: Bool = false
+    @State private var quickFillSnippet: String = ""
+    @State private var quickFillFeedback: String? = nil
+    @State private var quickFillError: String? = nil
+    @State private var quickFillWarnings: [ImportSecurityWarning] = []
+
     public enum TransportMode: String, CaseIterable, Identifiable {
         case stdio = "Command (Stdio)"
         case remote = "Remote (SSE / HTTP)"
@@ -28,10 +36,12 @@ public struct EditMCPServerSheet: View {
         public let id = UUID()
         public var key: String
         public var value: String
+        public var isRevealed: Bool
 
-        public init(key: String, value: String) {
+        public init(key: String, value: String, isRevealed: Bool = false) {
             self.key = key
             self.value = value
+            self.isRevealed = isRevealed
         }
     }
 
@@ -47,6 +57,12 @@ public struct EditMCPServerSheet: View {
 
     private var isEditing: Bool { server != nil }
 
+    public static func isSensitiveKey(_ key: String) -> Bool {
+        let upper = key.uppercased()
+        let markers = ["KEY", "TOKEN", "SECRET", "AUTH", "PASSWORD", "PASS", "CREDENTIAL", "PRIVATE", "COOKIE", "BEARER"]
+        return markers.contains { upper.contains($0) }
+    }
+
     public var body: some View {
         VStack(spacing: 0) {
             headerBar
@@ -54,56 +70,62 @@ public struct EditMCPServerSheet: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: DesignTokens.Spacing.md) {
+                    quickFillDisclosureSection
+
                     // ID & Name
-                    HStack(spacing: 12) {
-                        VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: DesignTokens.Spacing.sm) {
+                        VStack(alignment: .leading, spacing: DesignTokens.Spacing.xxs) {
                             Text("Server ID")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(DesignTokens.ink)
+                                .font(DesignTokens.Typography.sectionHeader)
+                                .foregroundStyle(Color.primary)
                             TextField("e.g., supabase", text: $serverId)
                                 .textFieldStyle(.roundedBorder)
                                 .disabled(isEditing)
+                                .accessibilityLabel("Server ID")
                         }
 
-                        VStack(alignment: .leading, spacing: 4) {
+                        VStack(alignment: .leading, spacing: DesignTokens.Spacing.xxs) {
                             Text("Display Name")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(DesignTokens.ink)
+                                .font(DesignTokens.Typography.sectionHeader)
+                                .foregroundStyle(Color.primary)
                             TextField("e.g., Supabase DB", text: $displayName)
                                 .textFieldStyle(.roundedBorder)
+                                .accessibilityLabel("Display Name")
                         }
                     }
 
                     // Category & Transport
-                    HStack(spacing: 12) {
-                        VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: DesignTokens.Spacing.sm) {
+                        VStack(alignment: .leading, spacing: DesignTokens.Spacing.xxs) {
                             Text("Category")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(DesignTokens.ink)
-                            Picker("", selection: $selectedCategory) {
+                                .font(DesignTokens.Typography.sectionHeader)
+                                .foregroundStyle(Color.primary)
+                            Picker("Category", selection: $selectedCategory) {
                                 ForEach(categories, id: \.self) { cat in
                                     Text(cat).tag(cat)
                                 }
                             }
                             .labelsHidden()
                             .pickerStyle(.menu)
+                            .accessibilityLabel("Server Category")
                         }
 
-                        VStack(alignment: .leading, spacing: 4) {
+                        VStack(alignment: .leading, spacing: DesignTokens.Spacing.xxs) {
                             Text("Transport Type")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(DesignTokens.ink)
-                            Picker("", selection: $transportMode) {
+                                .font(DesignTokens.Typography.sectionHeader)
+                                .foregroundStyle(Color.primary)
+                            Picker("Transport Type", selection: $transportMode) {
                                 ForEach(TransportMode.allCases) { mode in
                                     Text(mode.rawValue).tag(mode)
                                 }
                             }
                             .labelsHidden()
                             .pickerStyle(.segmented)
+                            .accessibilityLabel("Transport Type")
                         }
                     }
 
-                    Divider().padding(.vertical, 2)
+                    Divider()
 
                     if transportMode == .stdio {
                         stdioConfigSection
@@ -111,169 +133,356 @@ public struct EditMCPServerSheet: View {
                         remoteConfigSection
                     }
 
-                    Divider().padding(.vertical, 2)
+                    Divider()
 
                     Toggle("Enable immediately in Global Core (all projects)", isOn: $activateGlobally)
-                        .font(.system(size: 11))
-                        .foregroundStyle(DesignTokens.ink)
+                        .font(DesignTokens.Typography.meta)
+                        .foregroundStyle(Color.primary)
+                        .accessibilityLabel("Enable immediately in Global Core")
                 }
-                .padding(DesignTokens.Spacing.lg)
+                .padding(DesignTokens.Spacing.md)
             }
 
             Divider()
             footerBar
         }
-        .frame(width: 580, height: 600)
-        .background(DesignTokens.background)
+        .frame(width: 600, height: 640)
+        .background(DesignTokens.windowBackground)
         .onAppear { loadInitialData() }
     }
 
-    private var stdioConfigSection: some View {
-        VStack(alignment: .leading, spacing: DesignTokens.Spacing.sm) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Executable Command")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(DesignTokens.ink)
-                TextField("e.g., npx, uvx, or /opt/homebrew/bin/node", text: $command)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 11, design: .monospaced))
-            }
+    // MARK: - Collapsible Quick-Fill Snippet
 
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    Text("Command Arguments")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(DesignTokens.ink)
-                    Spacer()
-                    Text("One argument per line")
-                        .font(.system(size: 10))
-                        .foregroundStyle(DesignTokens.inkTertiary)
-                }
-                TextEditor(text: $argsText)
-                    .font(.system(size: 11, design: .monospaced))
-                    .frame(height: 70)
-                    .padding(4)
-                    .background(DesignTokens.surfaceContainer)
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
-            }
+    private var quickFillDisclosureSection: some View {
+        DisclosureGroup(isExpanded: $isQuickFillExpanded) {
+            VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
+                Text("Paste MCP JSON (`{\"mcpServers\": {...}}`) or a `claude mcp add` command to populate fields automatically.")
+                    .font(DesignTokens.Typography.meta)
+                    .foregroundStyle(Color.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
 
-            // Environment Variables
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text("Environment Variables (env)")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(DesignTokens.ink)
-                    Spacer()
-                    Button("+ Add Variable") {
-                        envPairs.append(EnvPair(key: "", value: ""))
+                TextEditor(text: $quickFillSnippet)
+                    .font(DesignTokens.Typography.code)
+                    .frame(height: 80)
+                    .padding(DesignTokens.Spacing.xxs)
+                    .background(Color(nsColor: .textBackgroundColor))
+                    .clipShape(RoundedRectangle(cornerRadius: DesignTokens.CornerRadius.pillRadius, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: DesignTokens.CornerRadius.pillRadius, style: .continuous)
+                            .strokeBorder(Color(nsColor: .separatorColor), lineWidth: DesignTokens.borderStandard)
+                    )
+                    .accessibilityLabel("JSON or CLI snippet input")
+
+                HStack(spacing: DesignTokens.Spacing.xs) {
+                    Button {
+                        if let text = NSPasteboard.general.string(forType: .string) {
+                            quickFillSnippet = text
+                            quickFillError = nil
+                            quickFillFeedback = nil
+                        }
+                    } label: {
+                        Label("Paste", systemImage: "doc.on.clipboard")
+                            .font(DesignTokens.Typography.metaMedium)
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+                    .help("Paste JSON or CLI snippet from clipboard")
+                    .accessibilityLabel("Paste snippet from clipboard")
+
+                    Button {
+                        applyQuickFillSnippet()
+                    } label: {
+                        Label("Populate Fields", systemImage: "wand.and.stars")
+                            .font(DesignTokens.Typography.metaMedium)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(quickFillSnippet.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .help("Parse snippet and fill MCP server fields")
+                    .accessibilityLabel("Populate fields from snippet")
+
+                    if let quickFillFeedback {
+                        Text(quickFillFeedback)
+                            .font(DesignTokens.Typography.metaMedium)
+                            .foregroundStyle(Color(nsColor: .systemGreen))
+                            .lineLimit(1)
+                    }
+
+                    Spacer()
+                }
+
+                if let quickFillError {
+                    HStack(spacing: DesignTokens.Spacing.xs) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Color(nsColor: .systemRed))
+                        Text(quickFillError)
+                            .font(DesignTokens.Typography.meta)
+                            .foregroundStyle(Color(nsColor: .systemRed))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+
+                if !quickFillWarnings.isEmpty {
+                    VStack(alignment: .leading, spacing: DesignTokens.Spacing.xxs) {
+                        ForEach(quickFillWarnings) { warning in
+                            HStack(alignment: .top, spacing: DesignTokens.Spacing.xs) {
+                                Image(systemName: warning.severity == .critical ? "exclamationmark.shield.fill" : "exclamationmark.triangle.fill")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(
+                                        warning.severity == .critical
+                                            ? Color(nsColor: .systemRed)
+                                            : Color(nsColor: .systemOrange)
+                                    )
+                                Text("\(warning.title): \(warning.detail)")
+                                    .font(DesignTokens.Typography.meta)
+                                    .foregroundStyle(Color.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+                    .padding(DesignTokens.Spacing.xs)
+                    .background(Color(nsColor: .systemOrange).opacity(0.08))
+                    .clipShape(RoundedRectangle(cornerRadius: DesignTokens.CornerRadius.pillRadius, style: .continuous))
+                }
+            }
+            .padding(.top, DesignTokens.Spacing.xs)
+        } label: {
+            HStack(spacing: DesignTokens.Spacing.xs) {
+                Image(systemName: "doc.on.clipboard")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Color.accentColor)
+                Text("Paste JSON / CLI snippet")
+                    .font(DesignTokens.Typography.sectionHeader)
+                    .foregroundStyle(Color.primary)
+            }
+        }
+        .padding(DesignTokens.Spacing.sm)
+        .nativeCardSurface(cornerRadius: DesignTokens.CornerRadius.cardRadius)
+    }
+
+    // MARK: - Stdio Configuration
+
+    private var stdioConfigSection: some View {
+        VStack(alignment: .leading, spacing: DesignTokens.Spacing.sm) {
+            VStack(alignment: .leading, spacing: DesignTokens.Spacing.xxs) {
+                Text("Executable Command")
+                    .font(DesignTokens.Typography.sectionHeader)
+                    .foregroundStyle(Color.primary)
+                TextField("e.g., npx, uvx, or /opt/homebrew/bin/node", text: $command)
+                    .textFieldStyle(.roundedBorder)
+                    .font(DesignTokens.Typography.code)
+                    .accessibilityLabel("Executable Command")
+            }
+
+            VStack(alignment: .leading, spacing: DesignTokens.Spacing.xxs) {
+                HStack {
+                    Text("Command Arguments")
+                        .font(DesignTokens.Typography.sectionHeader)
+                        .foregroundStyle(Color.primary)
+                    Spacer()
+                    Text("One argument per line")
+                        .font(DesignTokens.Typography.meta)
+                        .foregroundStyle(Color.secondary)
+                }
+                TextEditor(text: $argsText)
+                    .font(DesignTokens.Typography.code)
+                    .frame(height: 72)
+                    .padding(DesignTokens.Spacing.xxs)
+                    .background(Color(nsColor: .textBackgroundColor))
+                    .clipShape(RoundedRectangle(cornerRadius: DesignTokens.CornerRadius.pillRadius, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: DesignTokens.CornerRadius.pillRadius, style: .continuous)
+                            .strokeBorder(Color(nsColor: .separatorColor), lineWidth: DesignTokens.borderStandard)
+                    )
+                    .accessibilityLabel("Command Arguments")
+            }
+
+            // Environment Variables
+            VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
+                HStack {
+                    Text("Environment Variables (env)")
+                        .font(DesignTokens.Typography.sectionHeader)
+                        .foregroundStyle(Color.primary)
+                    Spacer()
+                    Button("+ Add Variable") {
+                        envPairs.append(EnvPair(key: "", value: "", isRevealed: false))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("Add a new environment variable")
+                    .accessibilityLabel("Add Environment Variable")
                 }
 
                 if envPairs.isEmpty {
                     Text("No environment variables defined.")
-                        .font(.system(size: 10))
-                        .foregroundStyle(DesignTokens.inkTertiary)
+                        .font(DesignTokens.Typography.meta)
+                        .foregroundStyle(Color.secondary)
                 } else {
                     ForEach($envPairs) { $pair in
-                        HStack(spacing: 6) {
-                            TextField("KEY", text: $pair.key)
-                                .textFieldStyle(.roundedBorder)
-                                .font(.system(size: 10, design: .monospaced))
-                                .frame(width: 180)
-                            Text("=")
-                                .foregroundStyle(DesignTokens.inkTertiary)
-                            TextField("VALUE", text: $pair.value)
-                                .textFieldStyle(.roundedBorder)
-                                .font(.system(size: 10, design: .monospaced))
-                            Button {
+                        secretKeyValueRow(
+                            pair: $pair,
+                            keyPlaceholder: "KEY",
+                            separator: "=",
+                            valuePlaceholder: "Secret / Value",
+                            keyWidth: 180,
+                            removeTooltip: "Remove environment variable",
+                            onRemove: {
                                 envPairs.removeAll { $0.id == pair.id }
-                            } label: {
-                                Image(systemName: "trash")
-                                    .foregroundStyle(DesignTokens.Colors.statusError)
                             }
-                            .buttonStyle(.plain)
-                        }
+                        )
                     }
                 }
             }
         }
     }
+
+    // MARK: - Remote Configuration
 
     private var remoteConfigSection: some View {
         VStack(alignment: .leading, spacing: DesignTokens.Spacing.sm) {
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: DesignTokens.Spacing.xxs) {
                 Text("Server URL")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(DesignTokens.ink)
+                    .font(DesignTokens.Typography.sectionHeader)
+                    .foregroundStyle(Color.primary)
                 TextField("https://api.example.com/mcp/sse", text: $serverUrl)
                     .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 11, design: .monospaced))
+                    .font(DesignTokens.Typography.code)
+                    .accessibilityLabel("Server URL")
             }
 
-            // Headers
-            VStack(alignment: .leading, spacing: 6) {
+            // HTTP Headers
+            VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
                 HStack {
                     Text("HTTP Headers")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(DesignTokens.ink)
+                        .font(DesignTokens.Typography.sectionHeader)
+                        .foregroundStyle(Color.primary)
                     Spacer()
                     Button("+ Add Header") {
-                        headerPairs.append(EnvPair(key: "", value: ""))
+                        headerPairs.append(EnvPair(key: "", value: "", isRevealed: false))
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+                    .help("Add a new HTTP header")
+                    .accessibilityLabel("Add HTTP Header")
                 }
 
-                ForEach($headerPairs) { $pair in
-                    HStack(spacing: 6) {
-                        TextField("Header-Name", text: $pair.key)
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 10, design: .monospaced))
-                            .frame(width: 160)
-                        Text(":")
-                            .foregroundStyle(DesignTokens.inkTertiary)
-                        TextField("Value", text: $pair.value)
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 10, design: .monospaced))
-                        Button {
-                            headerPairs.removeAll { $0.id == pair.id }
-                        } label: {
-                            Image(systemName: "trash")
-                                .foregroundStyle(DesignTokens.Colors.statusError)
-                        }
-                        .buttonStyle(.plain)
+                if headerPairs.isEmpty {
+                    Text("No HTTP headers defined.")
+                        .font(DesignTokens.Typography.meta)
+                        .foregroundStyle(Color.secondary)
+                } else {
+                    ForEach($headerPairs) { $pair in
+                        secretKeyValueRow(
+                            pair: $pair,
+                            keyPlaceholder: "Header-Name",
+                            separator: ":",
+                            valuePlaceholder: "Header Value",
+                            keyWidth: 160,
+                            removeTooltip: "Remove HTTP header",
+                            onRemove: {
+                                headerPairs.removeAll { $0.id == pair.id }
+                            }
+                        )
                     }
                 }
             }
         }
     }
 
+    // MARK: - Masked Key-Value Row (SecureField + Eye Toggle)
+
+    @ViewBuilder
+    private func secretKeyValueRow(
+        pair: Binding<EnvPair>,
+        keyPlaceholder: String,
+        separator: String,
+        valuePlaceholder: String,
+        keyWidth: CGFloat,
+        removeTooltip: String,
+        onRemove: @escaping () -> Void
+    ) -> some View {
+        let keyName = pair.wrappedValue.key
+        let isRevealed = pair.wrappedValue.isRevealed
+
+        HStack(spacing: DesignTokens.Spacing.xs) {
+            TextField(keyPlaceholder, text: pair.key)
+                .textFieldStyle(.roundedBorder)
+                .font(DesignTokens.Typography.code)
+                .frame(width: keyWidth)
+                .accessibilityLabel(keyPlaceholder)
+
+            Text(separator)
+                .font(DesignTokens.Typography.code)
+                .foregroundStyle(Color.secondary)
+
+            Group {
+                if isRevealed {
+                    TextField(valuePlaceholder, text: pair.value)
+                } else {
+                    SecureField(valuePlaceholder, text: pair.value)
+                }
+            }
+            .textFieldStyle(.roundedBorder)
+            .font(DesignTokens.Typography.code)
+            .accessibilityLabel(keyName.isEmpty ? valuePlaceholder : "\(keyName) value")
+
+            Button {
+                pair.isRevealed.wrappedValue.toggle()
+            } label: {
+                Image(systemName: isRevealed ? "eye.slash" : "eye")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color.secondary)
+                    .frame(width: 24, height: 24)
+            }
+            .buttonStyle(.plain)
+            .help(isRevealed ? "Hide value" : "Reveal value")
+            .accessibilityLabel(isRevealed ? "Hide \(keyName.isEmpty ? "value" : keyName)" : "Reveal \(keyName.isEmpty ? "value" : keyName)")
+
+            Button(role: .destructive) {
+                onRemove()
+            } label: {
+                Image(systemName: "trash")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color(nsColor: .systemRed))
+                    .frame(width: 24, height: 24)
+            }
+            .buttonStyle(.plain)
+            .help(removeTooltip)
+            .accessibilityLabel("\(removeTooltip)\(keyName.isEmpty ? "" : " \(keyName)")")
+        }
+    }
+
+    // MARK: - Header & Footer
+
     private var headerBar: some View {
-        HStack {
+        HStack(spacing: DesignTokens.Spacing.xs) {
             Image(systemName: "server.rack")
-                .font(.system(size: 14))
-                .foregroundStyle(DesignTokens.secondary)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(Color.accentColor)
+                .accessibilityHidden(true)
             Text(isEditing ? "Edit MCP Server (\(server?.id ?? ""))" : "New MCP Server")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(DesignTokens.ink)
+                .font(DesignTokens.Typography.sheetTitle)
+                .foregroundStyle(Color.primary)
             Spacer()
             Button { dismiss() } label: {
                 Image(systemName: "xmark.circle.fill")
-                    .font(.system(size: 14))
-                    .foregroundStyle(DesignTokens.inkTertiary)
+                    .font(.system(size: 15))
+                    .foregroundStyle(Color.secondary)
             }
             .buttonStyle(.plain)
+            .help("Close editor (Esc)")
+            .accessibilityLabel("Close MCP server editor")
         }
-        .padding(.horizontal, DesignTokens.Spacing.lg)
-        .padding(.vertical, DesignTokens.Spacing.md)
+        .padding(.horizontal, DesignTokens.Spacing.md)
+        .padding(.vertical, DesignTokens.Spacing.sm)
     }
 
     private var footerBar: some View {
-        HStack {
+        HStack(spacing: DesignTokens.Spacing.sm) {
             Button("Cancel") { dismiss() }
                 .keyboardShortcut(.cancelAction)
+                .help("Cancel without saving (Esc)")
 
             Spacer()
 
@@ -287,26 +496,30 @@ public struct EditMCPServerSheet: View {
                 }
             }
             .buttonStyle(.borderedProminent)
-            .tint(DesignTokens.primaryContainer)
             .disabled(serverId.trimmingCharacters(in: .whitespaces).isEmpty || isSaving)
             .keyboardShortcut(.defaultAction)
+            .help(isEditing ? "Save MCP server changes (Return)" : "Add MCP server to Master Vault (Return)")
         }
-        .padding(.horizontal, DesignTokens.Spacing.lg)
-        .padding(.vertical, DesignTokens.Spacing.md)
+        .padding(.horizontal, DesignTokens.Spacing.md)
+        .padding(.vertical, DesignTokens.Spacing.sm)
     }
+
+    // MARK: - Data Loading, Quick-Fill & Saving
 
     private func loadInitialData() {
         if let s = server {
             serverId = s.id
             displayName = s.name
-            selectedCategory = s.category
+            selectedCategory = categories.contains(s.category) ? s.category : "Tools"
             activateGlobally = state.globalServerIds.contains(s.id)
 
             if let url = s.serverUrl {
                 transportMode = .remote
                 serverUrl = url
                 if let headersObj = s.config["headers"]?.objectValue {
-                    headerPairs = headersObj.map { EnvPair(key: $0.key, value: $0.value.stringValue ?? "") }
+                    headerPairs = headersObj.keys.sorted().map { key in
+                        EnvPair(key: key, value: headersObj[key]?.stringValue ?? "", isRevealed: false)
+                    }
                 }
             } else {
                 transportMode = .stdio
@@ -315,11 +528,81 @@ public struct EditMCPServerSheet: View {
                     argsText = args.compactMap { $0.stringValue }.joined(separator: "\n")
                 }
                 if let envObj = s.config["env"]?.objectValue {
-                    envPairs = envObj.map { EnvPair(key: $0.key, value: $0.value.stringValue ?? "") }
+                    envPairs = envObj.keys.sorted().map { key in
+                        EnvPair(key: key, value: envObj[key]?.stringValue ?? "", isRevealed: false)
+                    }
                 }
             }
         } else {
             activateGlobally = addToGlobal
+        }
+    }
+
+    private func applyQuickFillSnippet() {
+        let trimmed = quickFillSnippet.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        quickFillError = nil
+        quickFillFeedback = nil
+        quickFillWarnings = []
+
+        do {
+            let candidate = try SkillImportService.parseOmniImport(trimmed)
+            quickFillWarnings = candidate.warnings
+
+            switch candidate.payload {
+            case .mcpServers(let servers):
+                guard let first = servers.first else {
+                    quickFillError = "No MCP server definition found in snippet."
+                    return
+                }
+                if !isEditing {
+                    serverId = first.id
+                    if displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        displayName = first.name
+                    }
+                }
+                if categories.contains(first.category) {
+                    selectedCategory = first.category
+                }
+                if let url = first.serverUrl {
+                    transportMode = .remote
+                    serverUrl = url
+                    if let headersObj = first.config["headers"]?.objectValue {
+                        headerPairs = headersObj.keys.sorted().map { key in
+                            EnvPair(key: key, value: headersObj[key]?.stringValue ?? "", isRevealed: false)
+                        }
+                    } else {
+                        headerPairs = []
+                    }
+                } else {
+                    transportMode = .stdio
+                    command = first.command ?? "npx"
+                    if let args = first.config["args"]?.arrayValue {
+                        argsText = args.compactMap(\.stringValue).joined(separator: "\n")
+                    } else {
+                        argsText = ""
+                    }
+                    if let envObj = first.config["env"]?.objectValue {
+                        envPairs = envObj.keys.sorted().map { key in
+                            EnvPair(key: key, value: envObj[key]?.stringValue ?? "", isRevealed: false)
+                        }
+                    } else {
+                        envPairs = []
+                    }
+                }
+
+                if servers.count > 1 {
+                    quickFillFeedback = "Populated '\(first.id)' (1 of \(servers.count) — use ⌘I Omni-Import for bundles)"
+                } else {
+                    quickFillFeedback = "Populated fields for '\(first.id)'"
+                }
+
+            case .githubSkill, .skillsRegistry:
+                quickFillError = "Detected a Skill source instead of an MCP server. Use Omni-Import (⌘I) to import skills."
+            }
+        } catch {
+            quickFillError = error.localizedDescription
         }
     }
 
@@ -334,6 +617,7 @@ public struct EditMCPServerSheet: View {
         if transportMode == .stdio {
             newConfig["command"] = .string(command.trimmingCharacters(in: .whitespaces))
             newConfig.removeValue(forKey: "serverUrl")
+            newConfig.removeValue(forKey: "url")
             newConfig.removeValue(forKey: "headers")
 
             let args = argsText.components(separatedBy: .newlines)
@@ -356,6 +640,7 @@ public struct EditMCPServerSheet: View {
             }
         } else {
             newConfig["serverUrl"] = .string(serverUrl.trimmingCharacters(in: .whitespaces))
+            newConfig.removeValue(forKey: "url")
             newConfig.removeValue(forKey: "command")
             newConfig.removeValue(forKey: "args")
             newConfig.removeValue(forKey: "env")

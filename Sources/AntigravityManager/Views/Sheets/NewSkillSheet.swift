@@ -65,26 +65,30 @@ public struct NewSkillSheet: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: DesignTokens.Spacing.md) {
-                    Picker("Mode", selection: $mode) {
+                    Picker("Skill Mode", selection: $mode) {
                         ForEach(SkillSheetMode.allCases, id: \.self) { m in
                             Text(m.rawValue).tag(m)
                         }
                     }
                     .labelsHidden()
                     .pickerStyle(.segmented)
+                    .help("Choose whether to create a new skill or import from a folder or GitHub")
+                    .accessibilityLabel("Skill Creation Mode")
 
                     if let error = errorMessage {
-                        HStack(spacing: 6) {
+                        HStack(spacing: DesignTokens.Spacing.xs) {
                             Image(systemName: "exclamationmark.triangle.fill")
-                                .foregroundStyle(DesignTokens.Colors.statusError)
+                                .font(.system(size: 13))
+                                .foregroundStyle(Color(nsColor: .systemRed))
                             Text(error)
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(DesignTokens.Colors.statusError)
+                                .font(DesignTokens.Typography.metaMedium)
+                                .foregroundStyle(Color(nsColor: .systemRed))
+                                .fixedSize(horizontal: false, vertical: true)
                         }
-                        .padding(8)
+                        .padding(DesignTokens.Spacing.xs)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(DesignTokens.Colors.statusErrorBg)
-                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                        .clipShape(RoundedRectangle(cornerRadius: DesignTokens.CornerRadius.pillRadius, style: .continuous))
                     }
 
                     switch mode {
@@ -96,101 +100,101 @@ public struct NewSkillSheet: View {
                         importGitHubSection
                     }
                 }
-                .padding(DesignTokens.Spacing.lg)
+                .padding(DesignTokens.Spacing.md)
             }
 
             Divider()
-
-            // Footer
             footerBar
         }
-        .frame(width: 520, height: 460)
-        .background(DesignTokens.background)
+        .frame(width: 540, height: 480)
+        .background(DesignTokens.windowBackground)
     }
 
     @ViewBuilder
     private var createFieldsSection: some View {
         // Field 1: Name & ID
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
             Text("Skill Name")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(DesignTokens.ink)
+                .font(DesignTokens.Typography.sectionHeader)
+                .foregroundStyle(Color.primary)
             TextField("e.g., Code Review Swarm", text: $displayName)
                 .textFieldStyle(.roundedBorder)
+                .accessibilityLabel("Skill Name")
                 .onChange(of: displayName) { _, newVal in
                     if skillId.isEmpty || skillId == deriveSlug(from: newVal) {
                         skillId = deriveSlug(from: newVal)
                     }
                 }
 
-            HStack(spacing: 6) {
+            HStack(spacing: DesignTokens.Spacing.xs) {
                 Text("Folder ID:")
-                    .font(.system(size: 10))
-                    .foregroundStyle(DesignTokens.inkTertiary)
+                    .font(DesignTokens.Typography.meta)
+                    .foregroundStyle(Color.secondary)
                 TextField("skill-id", text: $skillId)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 11, design: .monospaced))
-                    .padding(4)
-                    .background(DesignTokens.surfaceContainer)
-                    .clipShape(RoundedRectangle(cornerRadius: 4))
-                    .frame(width: 180)
+                    .textFieldStyle(.roundedBorder)
+                    .font(DesignTokens.Typography.code)
+                    .frame(width: 192)
+                    .accessibilityLabel("Skill Folder ID")
 
                 if !sanitizedId.isEmpty {
                     if isIdAvailable {
-                        HStack(spacing: 2) {
+                        HStack(spacing: DesignTokens.Spacing.xxs) {
                             Image(systemName: "checkmark.circle.fill")
                             Text("Available")
                         }
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(DesignTokens.secondary)
+                        .font(DesignTokens.Typography.metaMedium)
+                        .foregroundStyle(Color(nsColor: .systemGreen))
                     } else {
-                        HStack(spacing: 2) {
+                        HStack(spacing: DesignTokens.Spacing.xxs) {
                             Image(systemName: "xmark.circle.fill")
                             Text("Already exists")
                         }
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(DesignTokens.Colors.statusError)
+                        .font(DesignTokens.Typography.metaMedium)
+                        .foregroundStyle(Color(nsColor: .systemRed))
                     }
                 }
             }
         }
 
         // Field 2: Category
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
             Text("Category")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(DesignTokens.ink)
-            Picker("", selection: $selectedCategory) {
+                .font(DesignTokens.Typography.sectionHeader)
+                .foregroundStyle(Color.primary)
+            Picker("Category", selection: $selectedCategory) {
                 ForEach(availableCategories, id: \.self) { cat in
                     Text(cat).tag(cat)
                 }
             }
             .labelsHidden()
             .pickerStyle(.menu)
+            .help("Assign a category for grouping in Master Vault")
+            .accessibilityLabel("Skill Category")
         }
 
         // Field 3: Description
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
             Text("Skill Description (YAML frontmatter)")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(DesignTokens.ink)
-            TextField("Describe what this skill solves and when an agent should trigger it...", text: $description, axis: .vertical)
+                .font(DesignTokens.Typography.sectionHeader)
+                .foregroundStyle(Color.primary)
+            TextField("Describe what this skill solves and when an agent should trigger it…", text: $description, axis: .vertical)
                 .lineLimit(3...5)
                 .textFieldStyle(.roundedBorder)
+                .accessibilityLabel("Skill Description")
         }
 
         // SKILL.md Path Preview
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: DesignTokens.Spacing.xxs) {
             Text("Location on Mac:")
-                .font(.system(size: 10))
-                .foregroundStyle(DesignTokens.inkTertiary)
+                .font(DesignTokens.Typography.meta)
+                .foregroundStyle(Color.secondary)
             Text("~/.gemini/manager-vault/skills/\(sanitizedId.isEmpty ? "<id>" : sanitizedId)/SKILL.md")
-                .font(.system(size: 10, design: .monospaced))
-                .foregroundStyle(DesignTokens.inkSecondary)
-                .padding(6)
+                .font(DesignTokens.Typography.code)
+                .foregroundStyle(Color.secondary)
+                .padding(DesignTokens.Spacing.xs)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(DesignTokens.surfaceContainer)
-                .clipShape(RoundedRectangle(cornerRadius: 4))
+                .background(Color(nsColor: .underPageBackgroundColor))
+                .clipShape(RoundedRectangle(cornerRadius: DesignTokens.CornerRadius.xs, style: .continuous))
         }
     }
 
@@ -198,18 +202,21 @@ public struct NewSkillSheet: View {
     private var importFolderSection: some View {
         VStack(alignment: .leading, spacing: DesignTokens.Spacing.sm) {
             Text("Source Skill Folder (containing SKILL.md)")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(DesignTokens.ink)
+                .font(DesignTokens.Typography.sectionHeader)
+                .foregroundStyle(Color.primary)
 
             HStack(spacing: DesignTokens.Spacing.xs) {
                 TextField("/path/to/skill-folder", text: $importFolderPath)
                     .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 11, design: .monospaced))
+                    .font(DesignTokens.Typography.code)
+                    .accessibilityLabel("Source Skill Folder Path")
 
                 Button("Browse…") {
                     chooseSkillFolder()
                 }
                 .buttonStyle(.bordered)
+                .help("Choose a local folder containing SKILL.md")
+                .accessibilityLabel("Browse for skill folder")
             }
 
             importCommonOptionsView(placeholderId: URL(fileURLWithPath: importFolderPath).lastPathComponent)
@@ -220,16 +227,17 @@ public struct NewSkillSheet: View {
     private var importGitHubSection: some View {
         VStack(alignment: .leading, spacing: DesignTokens.Spacing.sm) {
             Text("GitHub Repository or Subfolder URL")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(DesignTokens.ink)
+                .font(DesignTokens.Typography.sectionHeader)
+                .foregroundStyle(Color.primary)
 
             TextField("https://github.com/owner/repo/tree/main/skills/my-skill", text: $githubURLString)
                 .textFieldStyle(.roundedBorder)
-                .font(.system(size: 11, design: .monospaced))
+                .font(DesignTokens.Typography.code)
+                .accessibilityLabel("GitHub Repository or Subfolder URL")
 
             Text("Clones shallowly over HTTPS via system git, validates SKILL.md, and copies files cleanly into ~/.gemini/manager-vault/skills/.")
-                .font(.system(size: 10))
-                .foregroundStyle(DesignTokens.inkTertiary)
+                .font(DesignTokens.Typography.meta)
+                .foregroundStyle(Color.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
             importCommonOptionsView(placeholderId: "derived-from-url")
@@ -241,44 +249,50 @@ public struct NewSkillSheet: View {
         VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
             HStack(spacing: DesignTokens.Spacing.xs) {
                 Text("Custom Vault ID (optional):")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(DesignTokens.inkSecondary)
+                    .font(DesignTokens.Typography.meta)
+                    .foregroundStyle(Color.secondary)
                 TextField(placeholderId.isEmpty ? "skill-id" : placeholderId, text: $skillId)
                     .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 11, design: .monospaced))
+                    .font(DesignTokens.Typography.code)
                     .frame(width: 200)
+                    .accessibilityLabel("Custom Vault ID")
             }
 
             Toggle("Overwrite if skill already exists in Master Vault", isOn: $overwriteExisting)
-                .font(.system(size: 11))
-                .tint(DesignTokens.primaryContainer)
+                .font(DesignTokens.Typography.meta)
+                .help("Replace an existing Master Vault skill with the same folder ID")
+                .accessibilityLabel("Overwrite existing skill in Master Vault")
         }
     }
 
     private var headerBar: some View {
-        HStack {
+        HStack(spacing: DesignTokens.Spacing.xs) {
             Image(systemName: mode == .create ? "sparkles" : "square.and.arrow.down")
-                .font(.system(size: 14))
-                .foregroundStyle(DesignTokens.secondary)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(Color.accentColor)
+                .accessibilityHidden(true)
             Text(mode == .create ? "New Skill in Master Vault" : "Import Skill into Master Vault")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(DesignTokens.ink)
+                .font(DesignTokens.Typography.sheetTitle)
+                .foregroundStyle(Color.primary)
             Spacer()
             Button { dismiss() } label: {
                 Image(systemName: "xmark.circle.fill")
-                    .font(.system(size: 14))
-                    .foregroundStyle(DesignTokens.inkTertiary)
+                    .font(.system(size: 15))
+                    .foregroundStyle(Color.secondary)
             }
             .buttonStyle(.plain)
+            .help("Close dialog (Esc)")
+            .accessibilityLabel("Close new skill dialog")
         }
-        .padding(.horizontal, DesignTokens.Spacing.lg)
-        .padding(.vertical, DesignTokens.Spacing.md)
+        .padding(.horizontal, DesignTokens.Spacing.md)
+        .padding(.vertical, DesignTokens.Spacing.sm)
     }
 
     private var footerBar: some View {
-        HStack {
+        HStack(spacing: DesignTokens.Spacing.sm) {
             Button("Cancel") { dismiss() }
                 .keyboardShortcut(.cancelAction)
+                .help("Cancel without creating skill (Esc)")
 
             Spacer()
 
@@ -292,12 +306,12 @@ public struct NewSkillSheet: View {
                 }
             }
             .buttonStyle(.borderedProminent)
-            .tint(DesignTokens.primaryContainer)
             .disabled(!canSubmit)
             .keyboardShortcut(.defaultAction)
+            .help(mode == .create ? "Create skill in Master Vault (Return)" : "Import skill into Master Vault (Return)")
         }
-        .padding(.horizontal, DesignTokens.Spacing.lg)
-        .padding(.vertical, DesignTokens.Spacing.md)
+        .padding(.horizontal, DesignTokens.Spacing.md)
+        .padding(.vertical, DesignTokens.Spacing.sm)
     }
 
     private func chooseSkillFolder() {

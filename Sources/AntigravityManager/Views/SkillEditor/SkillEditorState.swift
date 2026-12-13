@@ -13,13 +13,17 @@ public final class SkillEditorState {
     public var statusFeedback: String? = nil
     public var targetFileURL: URL? = nil
     public var availableFiles: [URL] = []
+    public private(set) var hasForkedToVault: Bool = false
+
+    @ObservationIgnored private var loadGeneration: UInt64 = 0
+    @ObservationIgnored private var feedbackClearTask: Task<Void, Never>?
 
     public init(skill: SkillDefinition) {
         self.skill = skill
     }
 
     public var isReadOnly: Bool {
-        false
+        !hasForkedToVault && skill.origin == .builtin
     }
 
     public var isModified: Bool {
@@ -34,52 +38,92 @@ public final class SkillEditorState {
         content.count
     }
 
-    public func discoverAndLoadFiles() {
-        let baseDir = URL(fileURLWithPath: skill.path)
-        var files: [URL] = []
-        let fm = FileManager.default
+    // MARK: - Asynchronous Off-Main-Actor Loading
 
-        if baseDir.pathExtension.lowercased() == "md" {
-            files.append(baseDir)
-        } else {
-            let mainMd = baseDir.appendingPathComponent("SKILL.md")
-            if fm.fileExists(atPath: mainMd.path) {
-                files.append(mainMd)
+    /// Discovers skill markdown/reference/script files and loads the initial file off `@MainActor`.
+    public func discoverAndLoadFilesAsync() async {
+        loadGeneration &+= 1
+        let generation = loadGeneration
+        isLoading = true
+        errorMessage = nil
+
+        let skillPath = skill.path
+        let fallbackTemplate = Self.fallbackTemplate(for: skill)
+
+        let discovery = await Task.detached(priority: .userInitiated) {
+            let baseDir = URL(fileURLWithPath: skillPath)
+            let files = Self.discoverFiles(at: baseDir)
+            if let first = files.first {
+                do {
+                    let readText = try String(contentsOf: first, encoding: .utf8)
+                    return DiscoveryLoadResult.loaded(files: files, targetURL: first, text: readText)
+                } catch {
+                    return DiscoveryLoadResult.failed(
+                        files: files,
+                        targetURL: first,
+                        message: "Could not read file (\(first.lastPathComponent)): \(error.localizedDescription)"
+                    )
+                }
+            } else {
+                let fallbackURL = baseDir.appendingPathComponent("SKILL.md")
+                return DiscoveryLoadResult.fallback(targetURL: fallbackURL, template: fallbackTemplate)
             }
-            files.append(contentsOf: listDirectoryFiles(at: baseDir.appendingPathComponent("references")))
-            files.append(contentsOf: listDirectoryFiles(at: baseDir.appendingPathComponent("scripts")))
-        }
+        }.value
 
-        self.availableFiles = files
+        guard !Task.isCancelled, generation == loadGeneration else { return }
+        applyDiscoveryResult(discovery)
+    }
 
-        if let first = files.first {
-            loadFile(url: first)
-        } else {
-            let fallbackURL = baseDir.appendingPathComponent("SKILL.md")
-            self.targetFileURL = fallbackURL
-            self.content = """
-            ---
-            name: \(skill.id)
-            description: \(skill.description.isEmpty ? "Skill description here" : skill.description)
-            ---
+    /// Loads a single skill file off `@MainActor`.
+    public func loadFileAsync(url: URL) async {
+        loadGeneration &+= 1
+        let generation = loadGeneration
+        targetFileURL = url
+        isLoading = true
+        errorMessage = nil
 
-            # \(skill.name)
+        let readResult: Result<String, Error> = await Task.detached(priority: .userInitiated) {
+            do {
+                return .success(try String(contentsOf: url, encoding: .utf8))
+            } catch {
+                return .failure(error)
+            }
+        }.value
 
-            Write skill instructions and rules here.
-            """
-            self.originalContent = self.content
-            self.isLoading = false
+        guard !Task.isCancelled, generation == loadGeneration else { return }
+        switch readResult {
+        case .success(let readText):
+            content = readText
+            originalContent = readText
+            isLoading = false
+        case .failure(let error):
+            errorMessage = "Could not read file (\(url.lastPathComponent)): \(error.localizedDescription)"
+            isLoading = false
         }
     }
 
-    private func listDirectoryFiles(at url: URL) -> [URL] {
-        (try? FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: [.isDirectoryKey], options: []))?
-            .filter { fileURL in
-                guard !fileURL.lastPathComponent.hasPrefix(".") else { return false }
-                let isDirectory = (try? fileURL.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory ?? false
-                return !isDirectory
-            }
-            .sorted { $0.lastPathComponent < $1.lastPathComponent } ?? []
+    /// Saves modified editable files before switching asynchronously to another file in the skill bundle.
+    public func switchToFileAsync(_ url: URL, onSave: ((String) -> Void)? = nil) async {
+        if isModified && !isReadOnly {
+            saveChanges(onSave: onSave)
+        }
+        await loadFileAsync(url: url)
+    }
+
+    // MARK: - Synchronous Compatibility APIs (Used by Legacy Views & Tests)
+
+    public func discoverAndLoadFiles() {
+        loadGeneration &+= 1
+        let baseDir = URL(fileURLWithPath: skill.path)
+        let files = Self.discoverFiles(at: baseDir)
+
+        if let first = files.first {
+            availableFiles = files
+            loadFile(url: first)
+        } else {
+            let fallbackURL = baseDir.appendingPathComponent("SKILL.md")
+            applyDiscoveryResult(.fallback(targetURL: fallbackURL, template: Self.fallbackTemplate(for: skill)))
+        }
     }
 
     public func switchToFile(_ url: URL, onSave: ((String) -> Void)? = nil) {
@@ -90,39 +134,49 @@ public final class SkillEditorState {
     }
 
     public func loadFile(url: URL) {
-        self.targetFileURL = url
-        self.isLoading = true
-        self.errorMessage = nil
+        loadGeneration &+= 1
+        targetFileURL = url
+        isLoading = true
+        errorMessage = nil
 
         do {
             let readText = try String(contentsOf: url, encoding: .utf8)
-            self.content = readText
-            self.originalContent = readText
-            self.isLoading = false
+            content = readText
+            originalContent = readText
+            isLoading = false
         } catch {
-            self.errorMessage = "Could not read file (\(url.lastPathComponent)): \(error.localizedDescription)"
-            self.isLoading = false
+            errorMessage = "Could not read file (\(url.lastPathComponent)): \(error.localizedDescription)"
+            isLoading = false
         }
     }
 
+    // MARK: - Editing, Saving & Forking
+
     public func discardChanges() {
-        self.content = self.originalContent
-        self.statusFeedback = "Changes discarded"
+        content = originalContent
+        statusFeedback = "Changes discarded"
     }
 
     public func saveChanges(onSave: ((String) -> Void)? = nil) {
+        guard !isReadOnly else {
+            statusFeedback = "Error: Built-in skills are read-only. Fork to Master Vault to edit."
+            return
+        }
         guard let url = targetFileURL else { return }
         do {
             let parentDir = url.deletingLastPathComponent()
             try FileManager.default.createDirectory(at: parentDir, withIntermediateDirectories: true)
             try content.write(to: url, atomically: true, encoding: .utf8)
             originalContent = content
-            statusFeedback = "✓ Saved: \(url.lastPathComponent)"
+            let savedMessage = "✓ Saved: \(url.lastPathComponent)"
+            statusFeedback = savedMessage
             onSave?(content)
 
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
-                guard let self else { return }
-                if self.statusFeedback == "✓ Saved: \(url.lastPathComponent)" {
+            feedbackClearTask?.cancel()
+            feedbackClearTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                guard !Task.isCancelled, let self else { return }
+                if self.statusFeedback == savedMessage {
                     self.statusFeedback = nil
                 }
             }
@@ -155,6 +209,7 @@ public final class SkillEditorState {
                 var newSkill = skill
                 newSkill.origin = .vault
                 newSkill.path = targetURL.path
+                hasForkedToVault = true
                 statusFeedback = "✓ Forked to Master Vault (\(skill.id))"
                 return newSkill
             }
@@ -174,11 +229,88 @@ public final class SkillEditorState {
             var newSkill = skill
             newSkill.origin = .vault
             newSkill.path = targetURL.path
+            hasForkedToVault = true
+            let forkedMainMd = targetURL.appendingPathComponent("SKILL.md")
+            if fm.fileExists(atPath: forkedMainMd.path) {
+                targetFileURL = forkedMainMd
+            }
             statusFeedback = "✓ Forked to Master Vault (\(skill.id))"
             return newSkill
         } catch {
             statusFeedback = "Error forking to Vault: \(error.localizedDescription)"
             return nil
         }
+    }
+
+    // MARK: - Nonisolated File Discovery Helpers
+
+    private enum DiscoveryLoadResult: Sendable {
+        case loaded(files: [URL], targetURL: URL, text: String)
+        case failed(files: [URL], targetURL: URL, message: String)
+        case fallback(targetURL: URL, template: String)
+    }
+
+    private func applyDiscoveryResult(_ result: DiscoveryLoadResult) {
+        switch result {
+        case .loaded(let files, let targetURL, let text):
+            availableFiles = files
+            targetFileURL = targetURL
+            content = text
+            originalContent = text
+            errorMessage = nil
+            isLoading = false
+        case .failed(let files, let targetURL, let message):
+            availableFiles = files
+            targetFileURL = targetURL
+            errorMessage = message
+            isLoading = false
+        case .fallback(let targetURL, let template):
+            availableFiles = []
+            targetFileURL = targetURL
+            content = template
+            originalContent = template
+            errorMessage = nil
+            isLoading = false
+        }
+    }
+
+    private nonisolated static func discoverFiles(at baseDir: URL) -> [URL] {
+        var files: [URL] = []
+        let fm = FileManager.default
+
+        if baseDir.pathExtension.lowercased() == "md" {
+            files.append(baseDir)
+        } else {
+            let mainMd = baseDir.appendingPathComponent("SKILL.md")
+            if fm.fileExists(atPath: mainMd.path) {
+                files.append(mainMd)
+            }
+            files.append(contentsOf: listDirectoryFiles(at: baseDir.appendingPathComponent("references")))
+            files.append(contentsOf: listDirectoryFiles(at: baseDir.appendingPathComponent("scripts")))
+        }
+        return files
+    }
+
+    private nonisolated static func listDirectoryFiles(at url: URL) -> [URL] {
+        (try? FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: [.isDirectoryKey], options: []))?
+            .filter { fileURL in
+                guard !fileURL.lastPathComponent.hasPrefix(".") else { return false }
+                let isDirectory = (try? fileURL.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory ?? false
+                return !isDirectory
+            }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent } ?? []
+    }
+
+    private nonisolated static func fallbackTemplate(for skill: SkillDefinition) -> String {
+        """
+        ---
+        name: \(skill.id)
+        description: \(skill.description.isEmpty ? "Skill description here" : skill.description)
+        ---
+
+        # \(skill.name)
+
+        Write skill instructions and rules here.
+        """
     }
 }
