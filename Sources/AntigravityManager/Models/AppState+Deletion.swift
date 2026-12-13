@@ -39,7 +39,11 @@ extension AppState {
     }
 
     public func deletePlugin(id: String) async {
-        plugins.removeAll { $0.id == id }
+        let remainingPlugins = plugins.filter { $0.id != id }
+        var remainingBundled = cachedBundledMCPEntries
+        remainingBundled.removeValue(forKey: id)
+        applyScannedPlugins(remainingPlugins, bundledEntries: remainingBundled)
+
         globalPluginIds.remove(id)
         for i in 0..<projects.count {
             projects[i].enabledPluginIds.remove(id)
@@ -58,6 +62,10 @@ extension AppState {
 
     public func removeProject(id: String) async {
         projects.removeAll { $0.id == id }
+        projectLocalSkills.removeValue(forKey: id)
+        projectSafetyAudits.removeValue(forKey: id)
+        projectRecommendations.removeValue(forKey: id)
+        projectStackLabels.removeValue(forKey: id)
         await vaultService.saveProjects(projects)
         if selectedProjectId == id {
             selectedProjectId = projects.first?.id

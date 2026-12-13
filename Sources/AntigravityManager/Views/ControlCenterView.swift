@@ -64,12 +64,14 @@ public struct ControlCenterView: View {
     @ViewBuilder
     private var detailContent: some View {
         switch state.navigationSelection {
-        case .masterVault:
+        case .libraryMCPs, .librarySkills, .masterVault:
             MasterVaultView(state: state, deletionTarget: $deletionTarget, editingSkill: $editingSkill)
+        case .libraryPlugins, .plugins:
+            PluginsView(state: state, deletionTarget: $deletionTarget)
+        case .health, .syncLogs:
+            SyncLogsView(state: state)
         case .globalCore:
             GlobalCoreView(state: state, deletionTarget: $deletionTarget, editingSkill: $editingSkill)
-        case .plugins:
-            PluginsView(state: state, deletionTarget: $deletionTarget)
         case .project(let projectId):
             if let project = state.projects.first(where: { $0.id == projectId }) {
                 ProjectDetailView(state: state, project: project, deletionTarget: $deletionTarget, editingSkill: $editingSkill)
@@ -84,8 +86,6 @@ public struct ControlCenterView: View {
             } else {
                 Text("No skills available to edit.").foregroundStyle(DesignTokens.inkTertiary)
             }
-        case .syncLogs:
-            SyncLogsView(state: state)
         case .settings:
             SettingsView(state: state)
         }
@@ -135,6 +135,10 @@ public struct ControlCenterView: View {
 
     private var navigationTitle: String {
         switch state.navigationSelection {
+        case .libraryMCPs: return "MCP Servers"
+        case .librarySkills: return "Skills"
+        case .libraryPlugins: return "Plugins"
+        case .health: return "Health & Diagnostics"
         case .masterVault: return "Master Vault"
         case .globalCore: return "Global Core"
         case .plugins: return "Plugins Catalog"

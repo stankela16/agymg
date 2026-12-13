@@ -1,10 +1,19 @@
 import SwiftUI
 import AppKit
 
+/// Visual status indicator state for the macOS menu bar icon.
+public enum MenuBarStatusState: String, Equatable, Hashable, Sendable, CaseIterable {
+    case healthy
+    case running
+    case attention
+    case syncing
+}
+
 /// Provides the high-resolution branded menu bar icon for Antigravity Manager.
-/// Follows Apple HIG standards with zero I/O on re-renders.
+/// Follows Apple HIG standards with zero I/O on re-renders and per-state caching.
 @MainActor
 public enum MenuBarIconProvider {
+    private static var cachedStatusIcons: [MenuBarStatusState: NSImage] = [:]
 
     /// Resolves bundled resources safely across packaged `.app` bundles, Homebrew `libexec/agymg.app`,
     /// unpackaged SwiftPM builds, and `swift test` without invoking SwiftPM's trapping resource accessor.
@@ -138,8 +147,74 @@ public enum MenuBarIconProvider {
         return nil
     }()
 
-    /// Always returns the clean Retina template icon without a notification dot.
+    /// Always returns the clean Retina template icon without a recommendation dot.
     public static func icon(hasRecommendations: Bool) -> NSImage? {
         icon
+    }
+
+    /// Returns a cached menu bar icon for the given status state.
+    /// - `.healthy`: Clean monochrome macOS template icon (`isTemplate = true`).
+    /// - `.running`: Subtle green status dot in bottom-right corner.
+    /// - `.attention`: Subtle orange status dot in bottom-right corner.
+    /// - `.syncing`: Subtle system accent status dot in bottom-right corner.
+    public static func icon(for status: MenuBarStatusState) -> NSImage? {
+        if status == .healthy {
+            return icon
+        }
+        if let cached = cachedStatusIcons[status] {
+            return cached
+        }
+        guard let base = icon else { return nil }
+
+        let dotColor: NSColor
+        switch status {
+        case .healthy:
+            return base
+        case .running:
+            dotColor = .systemGreen
+        case .attention:
+            dotColor = .systemOrange
+        case .syncing:
+            dotColor = .controlAccentColor
+        }
+
+        let composed = makeBadgedIcon(base: base, dotColor: dotColor)
+        cachedStatusIcons[status] = composed
+        return composed
+    }
+
+    private static func makeBadgedIcon(base: NSImage, dotColor: NSColor) -> NSImage {
+        let size = NSSize(width: 18, height: 18)
+        let image = NSImage(size: size, flipped: false) { rect in
+            guard let cgContext = NSGraphicsContext.current?.cgContext else {
+                return false
+            }
+
+            // Render the monochrome template glyph in native menu bar ink (adapts to light/dark menu bars).
+            cgContext.saveGState()
+            cgContext.beginTransparencyLayer(auxiliaryInfo: nil)
+
+            base.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1.0)
+            NSColor.labelColor.setFill()
+            rect.fill(using: .sourceAtop)
+
+            // Punch a crisp halo cutout in the bottom-right corner so the status dot stays legible.
+            let cutoutRect = NSRect(x: rect.maxX - 6.5, y: 0.0, width: 6.5, height: 6.5)
+            cgContext.setBlendMode(.clear)
+            cgContext.fillEllipse(in: cutoutRect)
+            cgContext.setBlendMode(.normal)
+
+            cgContext.endTransparencyLayer()
+            cgContext.restoreGState()
+
+            // Draw the semantic status dot in the bottom-right corner.
+            let dotRect = NSRect(x: rect.maxX - 5.5, y: 0.75, width: 4.75, height: 4.75)
+            dotColor.setFill()
+            NSBezierPath(ovalIn: dotRect).fill()
+
+            return true
+        }
+        image.isTemplate = false
+        return image
     }
 }

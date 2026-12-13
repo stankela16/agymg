@@ -142,9 +142,9 @@ final class M2R2ChallengerEmpiricalTests: XCTestCase {
         XCTAssertLessThan(microseconds, 10.0, "Empty cache lookup must be < 10 µs")
     }
 
-    // MARK: - 4. Edge Case: Missing Project in Cache (Cold Start / Cache Miss)
+    // MARK: - 4. Edge Case: Missing Project in Cache (Strict Zero-I/O Cold Start + Async Refresh)
 
-    func testEdgeCaseMissingProjectInCacheFallsBackGracefullyWithoutStateMutation() throws {
+    func testEdgeCaseMissingProjectInCacheFallsBackGracefullyWithoutStateMutation() async throws {
         let projDir = tempDir.appendingPathComponent("disk-only-proj", isDirectory: true)
         let skillsDir = projDir.appendingPathComponent(".agents/skills/disk-only-skill", isDirectory: true)
         try fm.createDirectory(at: skillsDir, withIntermediateDirectories: true)
@@ -160,14 +160,19 @@ final class M2R2ChallengerEmpiricalTests: XCTestCase {
         // Precondition: Not present in projectLocalSkills
         XCTAssertNil(state.projectLocalSkills[project.id])
 
-        // Query: Falls back to disk scan
-        let result = state.localSkills(for: project)
-        XCTAssertEqual(result.count, 1)
-        XCTAssertEqual(result.first?.id, "disk-only-skill")
+        // Query: Strict zero-I/O contract returns [] immediately without disk I/O or state mutation
+        let coldResult = state.localSkills(for: project)
+        XCTAssertTrue(coldResult.isEmpty)
 
         // CRITICAL INVARIANT: projectLocalSkills MUST NOT be mutated during read
         // to prevent "Modifying state during view update" runtime warnings in SwiftUI
         XCTAssertNil(state.projectLocalSkills[project.id], "projectLocalSkills must remain nil to avoid SwiftUI body mutation side-effects")
+
+        // Async refresh populates cache off MainActor cleanly
+        await state.refreshProjectLocalSkills(for: project)
+        let warmResult = state.localSkills(for: project)
+        XCTAssertEqual(warmResult.count, 1)
+        XCTAssertEqual(warmResult.first?.id, "disk-only-skill")
 
         // Second missing project with completely nonexistent disk path
         let nonExistentProject = ProjectProfile(id: "ghost-proj", name: "Ghost", path: "/tmp/totally-ghost-\(UUID().uuidString)")

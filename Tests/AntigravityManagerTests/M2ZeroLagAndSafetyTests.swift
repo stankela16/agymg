@@ -53,9 +53,9 @@ final class M2ZeroLagAndSafetyTests: XCTestCase {
         XCTAssertEqual(result.first?.name, "Cached Skill")
     }
 
-    // MARK: - 2. Read-Only Fallback & No State Mutation in View Evaluation
+    // MARK: - 2. Strict Zero-I/O Cache Miss & Async Refresh Without State Mutation
 
-    func testLocalSkillsFallbackDoesNotMutateStateDuringRead() throws {
+    func testLocalSkillsFallbackDoesNotMutateStateDuringRead() async throws {
         let projDir = tempDir.appendingPathComponent("fallback-proj", isDirectory: true)
         let skillsDir = projDir.appendingPathComponent(".agents/skills/disk-skill", isDirectory: true)
         try fm.createDirectory(at: skillsDir, withIntermediateDirectories: true)
@@ -68,14 +68,19 @@ final class M2ZeroLagAndSafetyTests: XCTestCase {
         // projectLocalSkills does NOT have this project yet (nil)
         XCTAssertNil(state.projectLocalSkills[project.id])
 
-        // Calling localSkills should fall back to disk scanner
-        let result = state.localSkills(for: project)
-        XCTAssertEqual(result.count, 1)
-        XCTAssertEqual(result.first?.id, "disk-skill")
+        // Strict zero-I/O contract: localSkills returns [] on cache miss without touching disk or mutating state
+        let coldResult = state.localSkills(for: project)
+        XCTAssertTrue(coldResult.isEmpty)
 
         // Crucial invariant: state.projectLocalSkills[project.id] MUST remain nil!
         // (Must NOT mutate state during view evaluation)
         XCTAssertNil(state.projectLocalSkills[project.id])
+
+        // Async population loads local skills off MainActor
+        await state.refreshProjectLocalSkills(for: project)
+        let warmResult = state.localSkills(for: project)
+        XCTAssertEqual(warmResult.count, 1)
+        XCTAssertEqual(warmResult.first?.id, "disk-skill")
     }
 
     // MARK: - 3. Observation Reactivity

@@ -28,12 +28,14 @@ public struct VaultSkillsTab: View {
     }
 
     private var filteredSkills: [SkillDefinition] {
-        state.skills.filter { skill in
-            let matchesCategory = selectedCategory == "All" || skill.category == selectedCategory
-            let matchesSearch = searchText.isEmpty ||
-                skill.name.localizedCaseInsensitiveContains(searchText) ||
-                skill.id.localizedCaseInsensitiveContains(searchText) ||
-                skill.description.localizedCaseInsensitiveContains(searchText)
+        let category = selectedCategory
+        let query = searchText
+        return state.skills.filter { skill in
+            let matchesCategory = category == "All" || skill.category == category
+            let matchesSearch = query.isEmpty ||
+                skill.name.localizedCaseInsensitiveContains(query) ||
+                skill.id.localizedCaseInsensitiveContains(query) ||
+                skill.description.localizedCaseInsensitiveContains(query)
             return matchesCategory && matchesSearch
         }
     }

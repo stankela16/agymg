@@ -1,6 +1,7 @@
 import Foundation
 import AppKit
 import Observation
+import UserNotifications
 
 public enum CopySetupMode: String, Sendable {
     case merge
@@ -17,6 +18,80 @@ public enum ManagedResourceKind: String, Codable, Hashable, Sendable, CaseIterab
     case mcp
     case skill
     case plugin
+}
+
+public enum PreferredTerminal: String, CaseIterable, Codable, Sendable, Identifiable {
+    case auto = "auto"
+    case ghostty = "ghostty"
+    case iTerm2 = "iterm2"
+    case warp = "warp"
+    case terminal = "terminal"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .auto: return "Automatic"
+        case .ghostty: return "Ghostty"
+        case .iTerm2: return "iTerm2"
+        case .warp: return "Warp"
+        case .terminal: return "Terminal"
+        }
+    }
+
+    public var bundleIdentifier: String? {
+        switch self {
+        case .auto: return nil
+        case .ghostty: return "com.mitchellh.ghostty"
+        case .iTerm2: return "com.googlecode.iterm2"
+        case .warp: return "dev.warp.Warp-Stable"
+        case .terminal: return "com.apple.Terminal"
+        }
+    }
+
+    /// Bundle identifiers ordered by preference for resolving the terminal app URL.
+    public var candidateBundleIdentifiers: [String] {
+        switch self {
+        case .auto:
+            return [
+                "com.mitchellh.ghostty",
+                "com.googlecode.iterm2",
+                "dev.warp.Warp-Stable",
+                "com.apple.Terminal"
+            ]
+        case .ghostty:
+            return ["com.mitchellh.ghostty", "com.apple.Terminal"]
+        case .iTerm2:
+            return ["com.googlecode.iterm2", "com.apple.Terminal"]
+        case .warp:
+            return ["dev.warp.Warp-Stable", "com.apple.Terminal"]
+        case .terminal:
+            return ["com.apple.Terminal"]
+        }
+    }
+
+    public func resolveApplicationURL(
+        urlForBundleId: (String) -> URL? = { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }
+    ) -> URL {
+        for bundleId in candidateBundleIdentifiers {
+            if let url = urlForBundleId(bundleId) {
+                return url
+            }
+        }
+        return URL(fileURLWithPath: "/System/Applications/Utilities/Terminal.app")
+    }
+}
+
+public struct OmniImportResult: Sendable, Equatable {
+    public let importedServerIds: [String]
+    public let importedSkillIds: [String]
+    public let summary: String
+
+    public init(importedServerIds: [String] = [], importedSkillIds: [String] = [], summary: String) {
+        self.importedServerIds = importedServerIds
+        self.importedSkillIds = importedSkillIds
+        self.summary = summary
+    }
 }
 
 public struct PopoverFeedback: Equatable, Sendable {
@@ -38,15 +113,29 @@ public struct PopoverFeedback: Equatable, Sendable {
     }
 }
 
+struct CachedPluginMCPEntry: Sendable, Equatable {
+    let serverIds: [String]
+    let normalizedURLs: [String]
+}
+
 @MainActor
 @Observable
 public final class AppState {
     public static let autoFollowUserDefaultsKey = "autoFollowWorkspace"
+    public static let notifyOnAgentAttentionUserDefaultsKey = "agymg.notifyOnAgentAttention"
+    public static let preferredTerminalUserDefaultsKey = "agymg.preferredTerminal"
 
     public var servers: [MCPServerDefinition] = []
     public var projects: [ProjectProfile] = []
     public var skills: [SkillDefinition] = []
-    public var plugins: [PluginDefinition] = []
+    public var plugins: [PluginDefinition] = [] {
+        didSet {
+            let newSig = Self.pluginCacheSignature(for: plugins)
+            if newSig != cachedBundledMCPPluginSignature {
+                isBundledMCPCacheDirty = true
+            }
+        }
+    }
     public var builtinSkills: [SkillDefinition] = []
     public var slashCommands: [SlashCommandDefinition] = SlashCommandDefinition.standardCommands
     public var projectLocalSkills: [String: [SkillDefinition]] = [:]
@@ -56,17 +145,53 @@ public final class AppState {
     public var mcpHealthByServerId: [String: MCPServerHealthStatus] = [:]
     public var driftIssues: [DriftIssue] = []
 
+    // v2.0 Live Pulse, Guardrails, Presets & Vault Integrity Warnings
+    public var activePulses: [AgentSessionPulse] = []
+    public var guardrailIssues: [GuardrailIssue] = []
+    public var isScanningGuardrails: Bool = false
+    public var stackPresets: [StackPreset] = StackPresetService.builtInPresets
+    public var vaultLoadWarning: String? = nil
+
     public var globalServerIds: Set<String> = []
     public var globalSkillIds: Set<String> = []
     public var globalPluginIds: Set<String> = []
 
-    public var autoFollowWorkspace: Bool = (UserDefaults.standard.object(forKey: "autoFollowWorkspace") as? Bool) ?? true {
+    public var autoFollowWorkspace: Bool {
         didSet {
-            if !PathConstants.isRunningUnderTests {
-                UserDefaults.standard.set(autoFollowWorkspace, forKey: Self.autoFollowUserDefaultsKey)
+            if !usesStandardDefaults || !PathConstants.isRunningUnderTests {
+                userDefaults.set(autoFollowWorkspace, forKey: Self.autoFollowUserDefaultsKey)
             }
         }
     }
+
+    public var notifyOnAgentAttention: Bool {
+        didSet {
+            if !usesStandardDefaults || !PathConstants.isRunningUnderTests {
+                userDefaults.set(notifyOnAgentAttention, forKey: Self.notifyOnAgentAttentionUserDefaultsKey)
+            }
+        }
+    }
+
+    public var preferredTerminal: PreferredTerminal {
+        didSet {
+            if !usesStandardDefaults || !PathConstants.isRunningUnderTests {
+                userDefaults.set(preferredTerminal.rawValue, forKey: Self.preferredTerminalUserDefaultsKey)
+            }
+        }
+    }
+
+    /// Mirrors `WindowRouter.shared.showDockIconWhenClosed` so Settings UI can bind cleanly to either object.
+    public var showDockIconWhenClosed: Bool {
+        get { WindowRouter.shared.showDockIconWhenClosed }
+        set { WindowRouter.shared.showDockIconWhenClosed = newValue }
+    }
+
+    /// Mirrors `WindowRouter.shared.isOmniImportPresented` so Control Center sheets & commands share one trigger.
+    public var isOmniImportPresented: Bool {
+        get { WindowRouter.shared.isOmniImportPresented }
+        set { WindowRouter.shared.isOmniImportPresented = newValue }
+    }
+
     public var activeWorkspaceSource: String? = nil
 
     public var navigationSelection: NavigationSection = .masterVault {
@@ -104,13 +229,19 @@ public final class AppState {
     let recommendationService = ProjectRecommendationService()
     let diagnosticsService = MCPDiagnosticsService()
     let skillImportService = SkillImportService()
+    let stackPresetService = StackPresetService()
     let contextUsageService: ContextUsageService
+    let liveAgentPulseService: LiveAgentPulseService
+    @ObservationIgnored let vaultFileWatcher: VaultFileWatcher
     @ObservationIgnored let workspaceMonitor = ActiveWorkspaceMonitor()
 
+    @ObservationIgnored private let userDefaults: UserDefaults
+    @ObservationIgnored private let usesStandardDefaults: Bool
     @ObservationIgnored private let isAutoloadEnabled: Bool
     @ObservationIgnored var initialLoadTask: Task<Void, Never>?
-    @ObservationIgnored var adoptionLoopTask: Task<Void, Never>?
+    @ObservationIgnored var watcherConsumerTask: Task<Void, Never>?
     @ObservationIgnored var usageRefreshTask: Task<Void, Never>?
+    @ObservationIgnored var pulseLoopTask: Task<Void, Never>?
     @ObservationIgnored var syncDebounceTask: Task<Void, Never>?
     @ObservationIgnored var projectSyncDebounceTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored var syncAllTask: Task<Void, Never>?
@@ -118,28 +249,230 @@ public final class AppState {
     @ObservationIgnored private var loadingSkillPreviewIds: Set<String> = []
     @ObservationIgnored var lastLocalChangeDate = Date.distantPast
 
-    public init(autoload: Bool = true, contextUsageService: ContextUsageService = ContextUsageService()) {
+    // Cached plugin-bundled MCP index (zero disk I/O on @MainActor toggles & adoption checks)
+    @ObservationIgnored var cachedBundledMCPEntries: [String: CachedPluginMCPEntry] = [:]
+    @ObservationIgnored var cachedBundledMCPPluginSignature: [String] = []
+    @ObservationIgnored var isBundledMCPCacheDirty: Bool = false
+    @ObservationIgnored internal var bundledMCPDiskScanCount: Int = 0
+
+    // Adaptive Live Pulse tracking
+    @ObservationIgnored private var activePulseUICount: Int = 0
+    @ObservationIgnored private var lastActiveSessionSeenDate: Date = .distantPast
+    @ObservationIgnored private var notifiedApprovalKeys: Set<String> = []
+
+    public init(
+        autoload: Bool = true,
+        contextUsageService: ContextUsageService = ContextUsageService(),
+        liveAgentPulseService: LiveAgentPulseService = LiveAgentPulseService(),
+        vaultFileWatcher: VaultFileWatcher = VaultFileWatcher(),
+        userDefaults: UserDefaults = .standard
+    ) {
         self.isAutoloadEnabled = autoload
         self.contextUsageService = contextUsageService
+        self.liveAgentPulseService = liveAgentPulseService
+        self.vaultFileWatcher = vaultFileWatcher
+        self.userDefaults = userDefaults
+        self.usesStandardDefaults = (userDefaults === UserDefaults.standard)
+
+        self.autoFollowWorkspace = (userDefaults.object(forKey: Self.autoFollowUserDefaultsKey) as? Bool) ?? true
+        self.notifyOnAgentAttention = (userDefaults.object(forKey: Self.notifyOnAgentAttentionUserDefaultsKey) as? Bool) ?? true
+        if let rawTerm = userDefaults.string(forKey: Self.preferredTerminalUserDefaultsKey),
+           let parsedTerm = PreferredTerminal(rawValue: rawTerm) {
+            self.preferredTerminal = parsedTerm
+        } else {
+            self.preferredTerminal = .auto
+        }
+
         if autoload {
             workspaceMonitor.start(with: self)
             initialLoadTask = Task { [weak self] in
                 await self?.loadData()
                 guard !Task.isCancelled, !PathConstants.isRunningUnderTests else { return }
                 await self?.workspaceMonitor.checkIDefocusWorkspace()
-                self?.startAdoptionLoopIfNeeded()
+                self?.startVaultWatcherIfNeeded()
                 self?.startUsageRefreshLoopIfNeeded()
+                self?.startPulseLoopIfNeeded()
             }
         }
     }
 
-    func startAdoptionLoopIfNeeded() {
-        guard isAutoloadEnabled, !PathConstants.isRunningUnderTests, adoptionLoopTask == nil else { return }
-        adoptionLoopTask = Task { [weak self] in
-            while !Task.isCancelled {
-                await self?.adoptExternalChanges()
-                try? await Task.sleep(nanoseconds: 15_000_000_000)
+    // MARK: - Live Agent Pulse Computed Properties & Lifecycle
+
+    public var waitingApprovalPulses: [AgentSessionPulse] {
+        activePulses.filter { $0.status == .waitingForApproval }
+    }
+
+    public var runningPulses: [AgentSessionPulse] {
+        activePulses.filter { $0.status == .running }
+    }
+
+    public var hasActiveAgentAttention: Bool {
+        !waitingApprovalPulses.isEmpty
+    }
+
+    public var menuBarStatusState: MenuBarStatusState {
+        if isSyncing {
+            return .syncing
+        }
+        let hasCriticalGuardrail = guardrailIssues.contains { $0.severity == .critical }
+        let isContextBloated = contextSummary(for: selectedProject).health == .bloated
+        if hasActiveAgentAttention || hasCriticalGuardrail || !driftIssues.isEmpty || isContextBloated || vaultLoadWarning != nil {
+            return .attention
+        }
+        if !runningPulses.isEmpty {
+            return .running
+        }
+        return .healthy
+    }
+
+    public var menuBarTooltip: String {
+        switch menuBarStatusState {
+        case .syncing:
+            return "agymg — Synchronizing workspaces…"
+        case .attention:
+            if !waitingApprovalPulses.isEmpty {
+                let count = waitingApprovalPulses.count
+                return "agymg — \(count) agent\(count == 1 ? "" : "s") waiting for approval"
             }
+            if vaultLoadWarning != nil {
+                return "agymg — Vault load warning requires review"
+            }
+            let criticalCount = guardrailIssues.filter { $0.severity == .critical }.count
+            if criticalCount > 0 {
+                return "agymg — \(criticalCount) critical health issue\(criticalCount == 1 ? "" : "s")"
+            }
+            if !driftIssues.isEmpty {
+                let count = driftIssues.count
+                return "agymg — \(count) configuration drift issue\(count == 1 ? "" : "s")"
+            }
+            return "agymg — Context budget bloated"
+        case .running:
+            let count = runningPulses.count
+            return "agymg — \(count) agent\(count == 1 ? "" : "s") running"
+        case .healthy:
+            return "agymg — Healthy · \(globalServerIds.count) global MCPs, \(projects.count) projects"
+        }
+    }
+
+    public func setPulseUIActive(_ active: Bool) {
+        if active {
+            activePulseUICount += 1
+            if !PathConstants.isRunningUnderTests {
+                Task { [weak self] in
+                    await self?.refreshAgentPulses()
+                }
+            }
+        } else {
+            activePulseUICount = max(0, activePulseUICount - 1)
+        }
+    }
+
+    func nextPulseRefreshIntervalNanoseconds(now: Date = Date()) -> UInt64 {
+        if activePulseUICount > 0 || now.timeIntervalSince(lastActiveSessionSeenDate) <= 120 {
+            return 5_000_000_000
+        }
+        return 30_000_000_000
+    }
+
+    func startPulseLoopIfNeeded() {
+        guard isAutoloadEnabled, !PathConstants.isRunningUnderTests, pulseLoopTask == nil else { return }
+        pulseLoopTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                await self.refreshAgentPulses()
+                let sleepNs = self.nextPulseRefreshIntervalNanoseconds()
+                try? await Task.sleep(nanoseconds: sleepNs)
+            }
+        }
+    }
+
+    public func refreshAgentPulses() async {
+        let curProjects = projects
+        let scanned = await liveAgentPulseService.scanActiveSessions(projects: curProjects)
+        guard !Task.isCancelled else { return }
+        activePulses = scanned
+
+        if scanned.contains(where: { $0.status == .running || $0.status == .waitingForApproval }) {
+            lastActiveSessionSeenDate = Date()
+        }
+
+        let currentApprovalKeys = Set(waitingApprovalPulses.map { Self.approvalNotificationKey(for: $0) })
+        notifiedApprovalKeys.formIntersection(currentApprovalKeys)
+
+        for pulse in waitingApprovalPulses {
+            let key = Self.approvalNotificationKey(for: pulse)
+            if notifiedApprovalKeys.insert(key).inserted && notifyOnAgentAttention {
+                postAgentApprovalNotification(for: pulse)
+            }
+        }
+    }
+
+    @discardableResult
+    public func focusAgentPulse(_ pulse: AgentSessionPulse) -> Bool {
+        LiveAgentPulseService.focusSession(pulse)
+    }
+
+    private static func approvalNotificationKey(for pulse: AgentSessionPulse) -> String {
+        "\(pulse.id)|\(Int(pulse.lastActivity.timeIntervalSince1970))"
+    }
+
+    private func postAgentApprovalNotification(for pulse: AgentSessionPulse) {
+        guard !PathConstants.isRunningUnderTests,
+              Bundle.main.bundleURL.pathExtension == "app" else {
+            return
+        }
+        let title = "\(pulse.harness.displayName) Waiting for Approval"
+        let subtitle = pulse.projectName
+        let body = pulse.lastActionSummary
+        let identifier = "agymg.pulse.\(pulse.id)"
+
+        Task { @MainActor in
+            let center = UNUserNotificationCenter.current()
+            let settings = await center.notificationSettings()
+            let shouldPost: Bool
+            switch settings.authorizationStatus {
+            case .authorized, .provisional, .ephemeral:
+                shouldPost = true
+            case .notDetermined:
+                shouldPost = (try? await center.requestAuthorization(options: [.alert, .sound])) ?? false
+            case .denied:
+                shouldPost = false
+            @unknown default:
+                shouldPost = false
+            }
+            guard shouldPost else { return }
+            let content = UNMutableNotificationContent()
+            content.title = title
+            content.subtitle = subtitle
+            content.body = body
+            content.sound = .default
+            let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
+            try? await center.add(request)
+        }
+    }
+
+    // MARK: - Event-Driven Vault File Watcher (Zero Idle Polling)
+
+    func startVaultWatcherIfNeeded() {
+        guard isAutoloadEnabled, !PathConstants.isRunningUnderTests, watcherConsumerTask == nil else { return }
+        let stream = vaultFileWatcher.events()
+        vaultFileWatcher.start()
+        watcherConsumerTask = Task { [weak self] in
+            // Perform one initial adoption pass after launch, then react strictly to kernel filesystem events.
+            await self?.adoptExternalChanges()
+            for await event in stream {
+                guard !Task.isCancelled, let self else { break }
+                await self.handleVaultWatcherEvent(event)
+            }
+        }
+    }
+
+    func handleVaultWatcherEvent(_ event: WatchedEvent) async {
+        guard !isSyncing, Date().timeIntervalSince(lastLocalChangeDate) > 2.5 else { return }
+        if event.kind == .vault {
+            await loadData()
+        } else {
+            await adoptExternalChanges()
         }
     }
 
@@ -153,6 +486,108 @@ public final class AppState {
         }
     }
 
+    // MARK: - Cached Plugin-Bundled MCP Index (Zero MainActor Disk I/O)
+
+    nonisolated static func pluginCacheSignature(for plugins: [PluginDefinition]) -> [String] {
+        plugins.map { "\($0.id)|\($0.path)|\($0.hasMCP)" }
+    }
+
+    nonisolated static func computeBundledMCPEntries(for plugins: [PluginDefinition]) -> [String: CachedPluginMCPEntry] {
+        let fm = FileManager.default
+        let vaultPluginsDir = PathConstants.vaultPluginsDirectory
+        var result: [String: CachedPluginMCPEntry] = [:]
+
+        for plugin in plugins.sorted(by: { $0.id < $1.id }) {
+            guard PathConstants.isSafeResourceId(plugin.id),
+                  plugin.id != "agy-manager" else {
+                continue
+            }
+            let vaultPluginURL = vaultPluginsDir.appendingPathComponent(plugin.id)
+            let sourcePluginURL = fm.fileExists(atPath: vaultPluginURL.path)
+                ? vaultPluginURL
+                : URL(fileURLWithPath: plugin.path)
+            let mcpFile = sourcePluginURL.appendingPathComponent("mcp_config.json")
+
+            guard let data = try? Data(contentsOf: mcpFile),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let servers = json["mcpServers"] as? [String: Any] else {
+                continue
+            }
+
+            var serverIds: [String] = []
+            var normalizedURLs: [String] = []
+            for (serverId, rawValue) in servers.sorted(by: { $0.key < $1.key }) {
+                guard PathConstants.isSafeResourceId(serverId) else { continue }
+                serverIds.append(serverId)
+                if let rawDict = rawValue as? [String: Any],
+                   let rawURL = (rawDict["serverUrl"] as? String) ?? (rawDict["url"] as? String) {
+                    let normalized = SyncEngine.normalizeServerURL(rawURL).lowercased()
+                    if !normalized.isEmpty {
+                        normalizedURLs.append(normalized)
+                    }
+                }
+            }
+            if !serverIds.isEmpty || !normalizedURLs.isEmpty {
+                result[plugin.id] = CachedPluginMCPEntry(serverIds: serverIds, normalizedURLs: normalizedURLs)
+            }
+        }
+        return result
+    }
+
+    func applyScannedPlugins(_ scannedPlugins: [PluginDefinition], bundledEntries: [String: CachedPluginMCPEntry]) {
+        cachedBundledMCPEntries = bundledEntries
+        cachedBundledMCPPluginSignature = Self.pluginCacheSignature(for: scannedPlugins)
+        isBundledMCPCacheDirty = false
+        plugins = scannedPlugins
+    }
+
+    public func rebuildBundledMCPIndex() async {
+        let curPlugins = plugins
+        let sig = Self.pluginCacheSignature(for: curPlugins)
+        let entries = await Task.detached(priority: .utility) {
+            Self.computeBundledMCPEntries(for: curPlugins)
+        }.value
+        guard !Task.isCancelled else { return }
+        if Self.pluginCacheSignature(for: plugins) == sig {
+            cachedBundledMCPEntries = entries
+            cachedBundledMCPPluginSignature = sig
+            isBundledMCPCacheDirty = false
+        }
+    }
+
+    /// Returns a `PluginBundledMCPIndex` built purely from in-memory cached entries when warm (zero disk I/O).
+    public func cachedBundledMCPIndex(forEnabledPluginIds enabledPluginIds: Set<String>? = nil) -> PluginBundledMCPIndex {
+        let currentSig = Self.pluginCacheSignature(for: plugins)
+        if isBundledMCPCacheDirty || cachedBundledMCPPluginSignature != currentSig {
+            cachedBundledMCPEntries = Self.computeBundledMCPEntries(for: plugins)
+            cachedBundledMCPPluginSignature = currentSig
+            isBundledMCPCacheDirty = false
+            bundledMCPDiskScanCount += 1
+        }
+
+        var byServerId: [String: String] = [:]
+        var byURL: [String: String] = [:]
+        for plugin in plugins.sorted(by: { $0.id < $1.id }) {
+            if let enabledPluginIds, !enabledPluginIds.contains(plugin.id) {
+                continue
+            }
+            guard let entry = cachedBundledMCPEntries[plugin.id] else { continue }
+            for serverId in entry.serverIds where byServerId[serverId] == nil {
+                byServerId[serverId] = plugin.id
+            }
+            for normalizedURL in entry.normalizedURLs where byURL[normalizedURL] == nil {
+                byURL[normalizedURL] = plugin.id
+            }
+        }
+        return PluginBundledMCPIndex(pluginIdByServerId: byServerId, pluginIdByNormalizedURL: byURL)
+    }
+
+    public var bundledMCPIndex: PluginBundledMCPIndex {
+        cachedBundledMCPIndex(forEnabledPluginIds: nil)
+    }
+
+    // MARK: - Context Usage
+
     public func refreshContextUsage() async {
         guard !isRefreshingContextUsage else { return }
         isRefreshingContextUsage = true
@@ -160,10 +595,12 @@ public final class AppState {
         let curServers = servers
         let curSkills = skills
         let curProjects = projects
+        let curPlugins = plugins
         let snapshot = await contextUsageService.computeSnapshot(
             servers: curServers,
             skills: curSkills,
-            projects: curProjects
+            projects: curProjects,
+            plugins: curPlugins
         )
         guard !Task.isCancelled else { return }
         contextUsage = snapshot
@@ -173,7 +610,8 @@ public final class AppState {
         contextUsage.summary(
             for: project,
             globalServerIds: globalServerIds,
-            globalSkillIds: globalSkillIds
+            globalSkillIds: globalSkillIds,
+            globalPluginIds: globalPluginIds
         )
     }
 
@@ -206,7 +644,7 @@ public final class AppState {
         case .skill:
             stats = contextUsage.skillStats(for: id)
         case .plugin:
-            stats = .empty
+            stats = contextUsage.pluginStats(for: id)
         }
         let validProjectIds = Set(projects.map(\.id))
         let usedProjects = stats.usedProjectIds.filter { validProjectIds.contains($0) }
@@ -260,10 +698,13 @@ public final class AppState {
     public func cancelPendingTasks() {
         initialLoadTask?.cancel()
         initialLoadTask = nil
-        adoptionLoopTask?.cancel()
-        adoptionLoopTask = nil
+        watcherConsumerTask?.cancel()
+        watcherConsumerTask = nil
+        vaultFileWatcher.stop()
         usageRefreshTask?.cancel()
         usageRefreshTask = nil
+        pulseLoopTask?.cancel()
+        pulseLoopTask = nil
         syncDebounceTask?.cancel()
         syncDebounceTask = nil
         for (_, task) in projectSyncDebounceTasks {
@@ -425,6 +866,27 @@ public final class AppState {
         }
     }
 
+    // MARK: - Vault Integrity Warning Surfacing
+
+    func refreshVaultLoadWarning() async {
+        if let err = await vaultService.lastLoadError {
+            var warning = "Corrupt Vault file for '\(err.domain)' (\(err.fileURL.lastPathComponent)): \(err.message)."
+            if let backup = err.backupURL {
+                warning += " Preserved backup at \(backup.lastPathComponent)."
+            }
+            vaultLoadWarning = warning
+        } else {
+            vaultLoadWarning = nil
+        }
+    }
+
+    public func dismissVaultLoadWarning() async {
+        vaultLoadWarning = nil
+        await vaultService.clearLastLoadError()
+    }
+
+    // MARK: - Data Loading
+
     public func loadData() async {
         guard !Task.isCancelled else { return }
         await Task.yield()
@@ -438,16 +900,19 @@ public final class AppState {
         guard !Task.isCancelled else { return }
 
         let sScanner = self.skillScanner
-        let (scannedSkills, scannedBuiltins) = await Task.detached(priority: .userInitiated) {
+        let presetSvc = self.stackPresetService
+        let (scannedSkills, scannedBuiltins, loadedPresets) = await Task.detached(priority: .userInitiated) {
             let s = sScanner.scanVaultSkills()
             let b = sScanner.scanBuiltinSkills()
-            return (s, b)
+            let pr = presetSvc.allPresets()
+            return (s, b, pr)
         }.value
         guard !Task.isCancelled else { return }
 
         self.servers = loadedServers
         self.skills = scannedSkills
         self.builtinSkills = scannedBuiltins
+        self.stackPresets = loadedPresets
 
         self.globalServerIds = globalSelection.enabledMCPServerIds.union(newGlobalIds)
         self.globalSkillIds = globalSelection.enabledSkillIds
@@ -460,18 +925,19 @@ public final class AppState {
             let pScanner = self.pluginScanner
             let sScanner = self.skillScanner
             let aService = self.projectAuditService
-            let (scannedPlugins, scannedLocalSkills, scannedAudits) = await Task.detached(priority: .userInitiated) {
+            let (scannedPlugins, bundledEntries, scannedLocalSkills, scannedAudits) = await Task.detached(priority: .userInitiated) {
                 let p = pScanner.scanAllPlugins(projects: loadedProjects)
+                let bundled = Self.computeBundledMCPEntries(for: p)
                 let ls = sScanner.scanAllProjectLocalSkills(projects: loadedProjects)
                 var audits: [String: ProjectSafetyAudit] = [:]
                 for proj in loadedProjects {
                     audits[proj.id] = aService.audit(project: proj)
                 }
-                return (p, ls, audits)
+                return (p, bundled, ls, audits)
             }.value
             guard !Task.isCancelled else { return }
             self.projects = loadedProjects
-            self.plugins = scannedPlugins
+            self.applyScannedPlugins(scannedPlugins, bundledEntries: bundledEntries)
             self.projectLocalSkills = scannedLocalSkills
             self.projectSafetyAudits = scannedAudits
 
@@ -488,16 +954,20 @@ public final class AppState {
             }
         } else {
             let pScanner = self.pluginScanner
-            let scannedPlugins = await Task.detached(priority: .userInitiated) {
-                pScanner.scanAllPlugins(projects: [])
+            let (scannedPlugins, bundledEntries) = await Task.detached(priority: .userInitiated) {
+                let p = pScanner.scanAllPlugins(projects: [])
+                let bundled = Self.computeBundledMCPEntries(for: p)
+                return (p, bundled)
             }.value
             self.projects = []
-            self.plugins = scannedPlugins
+            self.applyScannedPlugins(scannedPlugins, bundledEntries: bundledEntries)
             self.projectLocalSkills = [:]
             self.projectSafetyAudits = [:]
             self.projectRecommendations = [:]
             self.projectStackLabels = [:]
         }
+
+        await refreshVaultLoadWarning()
 
         self.logSyncEvent(
             status: .info,
@@ -507,6 +977,7 @@ public final class AppState {
             details: "Master Vault catalog initialized and local environments scanned."
         )
         await refreshDiagnostics()
+        await refreshGuardrails()
     }
 
     @discardableResult
@@ -530,22 +1001,75 @@ public final class AppState {
         initialLoadTask = nil
         await vaultService.initializeVaultIfNeeded()
 
+        // Preserve existing projects.json selections & dismissedRecommendationKeys instead of wiping them.
+        let savedProjects = await vaultService.loadSavedProjectsUnconditional()
+        let inMemoryProjects = self.projects
+
         let scanner = self.projectScanner
         let pScanner = self.pluginScanner
         let sScanner = self.skillScanner
         let aService = self.projectAuditService
         let needSkillScan = self.skills.isEmpty
-        let (discovered, scannedPlugins, scannedLocalSkills, scannedAudits, vaultSkills, builtinSk) = await Task.detached(priority: .userInitiated) {
-            let disc = scanner.discoverProjects(in: url)
-            let plugins = pScanner.scanAllPlugins(projects: disc)
-            let localSkills = sScanner.scanAllProjectLocalSkills(projects: disc)
+        let rootPath = url.path
+
+        let (mergedProjects, scannedPlugins, bundledEntries, scannedLocalSkills, scannedAudits, vaultSkills, builtinSk) = await Task.detached(priority: .userInitiated) {
+            let discovered = scanner.discoverProjects(in: url)
+            let fm = FileManager.default
+
+            var existingByCanonicalPath: [String: ProjectProfile] = [:]
+            for proj in savedProjects + inMemoryProjects {
+                let key = URL(fileURLWithPath: proj.path).resolvingSymlinksInPath().path
+                if var prior = existingByCanonicalPath[key] {
+                    prior.enabledMCPServerIds.formUnion(proj.enabledMCPServerIds)
+                    prior.enabledSkillIds.formUnion(proj.enabledSkillIds)
+                    prior.enabledPluginIds.formUnion(proj.enabledPluginIds)
+                    prior.dismissedRecommendationKeys.formUnion(proj.dismissedRecommendationKeys)
+                    existingByCanonicalPath[key] = prior
+                } else {
+                    existingByCanonicalPath[key] = proj
+                }
+            }
+
+            var mergedByCanonicalPath: [String: ProjectProfile] = [:]
+            for disc in discovered {
+                let key = URL(fileURLWithPath: disc.path).resolvingSymlinksInPath().path
+                if let existing = existingByCanonicalPath[key] {
+                    var combined = disc
+                    combined.id = existing.id
+                    combined.enabledMCPServerIds.formUnion(existing.enabledMCPServerIds)
+                    combined.enabledSkillIds.formUnion(existing.enabledSkillIds)
+                    combined.enabledPluginIds.formUnion(existing.enabledPluginIds)
+                    combined.dismissedRecommendationKeys = existing.dismissedRecommendationKeys
+                    combined.isMissingOnDisk = false
+                    mergedByCanonicalPath[key] = combined
+                } else {
+                    mergedByCanonicalPath[key] = disc
+                }
+            }
+
+            // Preserve previously saved custom/external projects that still exist and are not ignored/archived.
+            for (key, existing) in existingByCanonicalPath where mergedByCanonicalPath[key] == nil {
+                if !ProjectScannerService.isInsideIgnoredContainer(existing.path, rootPrefix: rootPath)
+                    && !existing.name.lowercased().contains("_archive")
+                    && !existing.name.lowercased().contains("_backups")
+                    && fm.fileExists(atPath: existing.path) {
+                    var preserved = existing
+                    preserved.isMissingOnDisk = false
+                    mergedByCanonicalPath[key] = preserved
+                }
+            }
+
+            let merged = Array(mergedByCanonicalPath.values).sorted { $0.name.lowercased() < $1.name.lowercased() }
+            let plugins = pScanner.scanAllPlugins(projects: merged)
+            let bundled = Self.computeBundledMCPEntries(for: plugins)
+            let localSkills = sScanner.scanAllProjectLocalSkills(projects: merged)
             var audits: [String: ProjectSafetyAudit] = [:]
-            for proj in disc {
+            for proj in merged {
                 audits[proj.id] = aService.audit(project: proj)
             }
             let vs = needSkillScan ? sScanner.scanVaultSkills() : []
             let bs = needSkillScan ? sScanner.scanBuiltinSkills() : []
-            return (disc, plugins, localSkills, audits, vs, bs)
+            return (merged, plugins, bundled, localSkills, audits, vs, bs)
         }.value
 
         if needSkillScan {
@@ -563,36 +1087,41 @@ public final class AppState {
             }
         }
 
-        self.projects = discovered
-        self.plugins = scannedPlugins
+        self.projects = mergedProjects
+        self.applyScannedPlugins(scannedPlugins, bundledEntries: bundledEntries)
         self.projectLocalSkills = scannedLocalSkills
         self.projectSafetyAudits = scannedAudits
-        await vaultService.saveProjects(discovered)
+        await vaultService.saveProjects(mergedProjects)
 
-        let (ingestedServers, newGlobalIds) = await vaultService.scanAndIngestServers(projects: discovered)
+        let (ingestedServers, newGlobalIds) = await vaultService.scanAndIngestServers(projects: mergedProjects)
         self.servers = ingestedServers
         if !newGlobalIds.isEmpty {
             self.globalServerIds.formUnion(newGlobalIds)
         }
 
+        await refreshVaultLoadWarning()
+        await refreshPresets()
         await refreshAllRecommendations()
         await refreshDiagnostics()
+        await refreshGuardrails()
 
-        if let first = discovered.first {
-            selectedProjectId = first.id
+        if selectedProjectId == nil || !mergedProjects.contains(where: { $0.id == selectedProjectId }) {
+            selectedProjectId = mergedProjects.first?.id
         }
         if updateAuthorizationState {
             isProjectsFolderAuthorized = true
         }
-        startAdoptionLoopIfNeeded()
-        statusMessage = "Connected to \(url.lastPathComponent): \(discovered.count) projects found"
+        startVaultWatcherIfNeeded()
+        startUsageRefreshLoopIfNeeded()
+        startPulseLoopIfNeeded()
+        statusMessage = "Connected to \(url.lastPathComponent): \(mergedProjects.count) projects found"
     }
 
     public func resetProjectsFolderAuthorization() {
         ProjectFolderAccessManager.shared.resetAuthorization()
         isProjectsFolderAuthorized = false
         projects = []
-        plugins = []
+        applyScannedPlugins([], bundledEntries: [:])
         projectLocalSkills = [:]
         projectSafetyAudits = [:]
         projectRecommendations = [:]
@@ -601,6 +1130,8 @@ public final class AppState {
         navigationSelection = .masterVault
         statusMessage = "Projects folder authorization reset"
     }
+
+    // MARK: - Diagnostics & Proactive Guardrails
 
     public func refreshDiagnostics() async {
         let diag = self.diagnosticsService
@@ -631,6 +1162,291 @@ public final class AppState {
         self.driftIssues = drift
     }
 
+    public func refreshGuardrails() async {
+        guard !isScanningGuardrails else { return }
+        isScanningGuardrails = true
+        defer { isScanningGuardrails = false }
+
+        let diag = self.diagnosticsService
+        let curServers = self.servers
+        let curGlobalS = self.globalServerIds
+        let curSkills = self.skills
+        let curGlobalSk = self.globalSkillIds
+        let curProjects = self.projects
+        let curPlugins = self.plugins
+        let curGlobalP = self.globalPluginIds
+        let curUsage = self.contextUsage
+
+        let issues = await Task.detached(priority: .utility) {
+            diag.scanGuardrails(
+                servers: curServers,
+                globalServerIds: curGlobalS,
+                skills: curSkills,
+                globalSkillIds: curGlobalSk,
+                projects: curProjects,
+                plugins: curPlugins,
+                globalPluginIds: curGlobalP,
+                contextSnapshot: curUsage
+            )
+        }.value
+
+        guard !Task.isCancelled else { return }
+        self.guardrailIssues = issues
+    }
+
+    @discardableResult
+    public func applyGuardrailFix(_ issue: GuardrailIssue) async -> GuardrailFixResult {
+        let diag = self.diagnosticsService
+        let result = await Task.detached(priority: .userInitiated) {
+            diag.applyGuardrailFix(issue)
+        }.value
+
+        logSyncEvent(
+            status: result.succeeded ? .success : .failure,
+            category: .system,
+            targetName: issue.category.rawValue,
+            message: result.message,
+            details: result.backupPath.map { "Backup: \($0)" }
+        )
+        statusMessage = result.message
+        await refreshGuardrails()
+        await refreshDiagnostics()
+        return result
+    }
+
+    @discardableResult
+    public func applyAllSafeGuardrailFixes() async -> [GuardrailFixResult] {
+        let fixable = guardrailIssues.filter { $0.fixKind != nil }
+        guard !fixable.isEmpty else { return [] }
+        let diag = self.diagnosticsService
+
+        let results = await Task.detached(priority: .userInitiated) {
+            fixable.map { diag.applyGuardrailFix($0) }
+        }.value
+
+        let succeededCount = results.filter(\.succeeded).count
+        let summary = "Applied \(succeededCount)/\(results.count) safe guardrail fix\(results.count == 1 ? "" : "es")"
+        logSyncEvent(
+            status: succeededCount == results.count ? .success : .warning,
+            category: .system,
+            targetName: "Health Guardrails",
+            message: summary,
+            details: results.map(\.message).joined(separator: "\n")
+        )
+        statusMessage = summary
+        await refreshGuardrails()
+        await refreshDiagnostics()
+        return results
+    }
+
+    // MARK: - Stack Presets
+
+    public func refreshPresets() async {
+        let svc = self.stackPresetService
+        let loaded = await Task.detached(priority: .utility) {
+            svc.allPresets()
+        }.value
+        guard !Task.isCancelled else { return }
+        self.stackPresets = loaded
+    }
+
+    public func applyStackPreset(_ preset: StackPreset, to project: ProjectProfile, replaceExisting: Bool = false) {
+        guard let index = projects.firstIndex(where: { $0.id == project.id }) else { return }
+        var updated = stackPresetService.apply(
+            preset,
+            to: projects[index],
+            availableServers: servers,
+            availableSkills: skills,
+            availablePlugins: plugins,
+            replaceExisting: replaceExisting
+        )
+        _ = deduplicateStandaloneMCPs(
+            in: &updated.enabledMCPServerIds,
+            againstEnabledPlugins: updated.enabledPluginIds
+        )
+        projects[index] = updated
+        triggerProjectSync(project: updated, debounceNanoseconds: 150_000_000)
+
+        logSyncEvent(
+            status: .info,
+            category: .project,
+            targetName: updated.name,
+            message: "Applied stack preset '\(preset.name)'",
+            details: "MCPs: \(updated.enabledMCPServerIds.count), Skills: \(updated.enabledSkillIds.count), Plugins: \(updated.enabledPluginIds.count)"
+        )
+        showPopoverFeedback(
+            message: "Applied \(preset.name)",
+            detail: "Synced \(updated.enabledMCPServerIds.count) MCP · \(updated.enabledSkillIds.count) Skills · \(updated.enabledPluginIds.count) Plugins",
+            requiresChatReload: !updated.enabledMCPServerIds.isEmpty || !updated.enabledPluginIds.isEmpty
+        )
+    }
+
+    @discardableResult
+    public func saveCustomStackPreset(
+        name: String,
+        description: String,
+        mcpIds: [String],
+        skillIds: [String],
+        pluginIds: [String],
+        iconName: String = "square.stack.3d.up"
+    ) async throws -> StackPreset {
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty else {
+            throw NSError(domain: "StackPreset", code: 1, userInfo: [NSLocalizedDescriptionKey: "Preset name cannot be empty"])
+        }
+        let normalizedId = SkillImportService.normalizeSkillId(trimmedName)
+        let safeId = normalizedId.isEmpty ? "preset-\(UUID().uuidString.prefix(6).lowercased())" : normalizedId
+        let preset = StackPreset(
+            id: safeId,
+            name: trimmedName,
+            summary: description.trimmingCharacters(in: .whitespacesAndNewlines),
+            iconName: iconName,
+            isBuiltIn: false,
+            mcpServerIds: Array(Set(mcpIds)).sorted(),
+            skillIds: Array(Set(skillIds)).sorted(),
+            pluginIds: Array(Set(pluginIds)).sorted()
+        )
+
+        let svc = self.stackPresetService
+        try await Task.detached(priority: .userInitiated) {
+            try svc.upsertCustomPreset(preset)
+        }.value
+
+        await refreshPresets()
+        logSyncEvent(
+            status: .success,
+            category: .vault,
+            targetName: preset.name,
+            message: "Saved custom stack preset '\(preset.name)'"
+        )
+        statusMessage = "Saved custom preset '\(preset.name)'"
+        return preset
+    }
+
+    public func deleteCustomStackPreset(id: String) async throws {
+        guard !StackPresetService.builtInPresets.contains(where: { $0.id == id }) else { return }
+        let svc = self.stackPresetService
+        try await Task.detached(priority: .userInitiated) {
+            try svc.deleteCustomPreset(id: id)
+        }.value
+        await refreshPresets()
+        statusMessage = "Deleted custom preset '\(id)'"
+    }
+
+    // MARK: - Omni-Import
+
+    @discardableResult
+    public func importOmniCandidate(
+        _ candidate: OmniImportCandidate,
+        targetProject: ProjectProfile? = nil,
+        enableGlobally: Bool = true,
+        overwriteExistingSkill: Bool = false
+    ) async throws -> OmniImportResult {
+        switch candidate.payload {
+        case .mcpServers(let importedServers):
+            var savedIds: [String] = []
+            for server in importedServers {
+                guard PathConstants.isSafeResourceId(server.id) else {
+                    throw SkillImportError.invalidOmniImport("Unsafe MCP server ID '\(server.id)'.")
+                }
+                if let existingIdx = servers.firstIndex(where: { $0.id == server.id }) {
+                    servers[existingIdx] = server
+                } else {
+                    servers.append(server)
+                }
+                savedIds.append(server.id)
+            }
+            servers.sort { $0.name.lowercased() < $1.name.lowercased() }
+            await vaultService.saveServers(servers)
+
+            let serverMap = Dictionary(uniqueKeysWithValues: servers.map { ($0.id, $0) })
+            if let targetProject, let projIdx = projects.firstIndex(where: { $0.id == targetProject.id }) {
+                let bundled = cachedBundledMCPIndex(forEnabledPluginIds: projects[projIdx].enabledPluginIds)
+                for id in savedIds where bundled.conflictingPluginId(for: id, server: serverMap[id]) == nil {
+                    projects[projIdx].enabledMCPServerIds.insert(id)
+                }
+                triggerProjectSync(project: projects[projIdx], debounceNanoseconds: 0)
+            } else if enableGlobally {
+                let bundled = cachedBundledMCPIndex(forEnabledPluginIds: globalPluginIds)
+                for id in savedIds where bundled.conflictingPluginId(for: id, server: serverMap[id]) == nil {
+                    globalServerIds.insert(id)
+                }
+                triggerSync(debounceNanoseconds: 0)
+            }
+
+            let summary = savedIds.count == 1
+                ? "Imported MCP server '\(savedIds[0])'"
+                : "Imported \(savedIds.count) MCP servers"
+            logSyncEvent(
+                status: .success,
+                category: .vault,
+                targetName: targetProject?.name ?? "Master Vault",
+                message: summary,
+                details: savedIds.joined(separator: ", ")
+            )
+            statusMessage = summary
+            return OmniImportResult(importedServerIds: savedIds, summary: summary)
+
+        case .githubSkill(let parsed):
+            return try await importOmniSkill(
+                parsed: parsed,
+                targetProject: targetProject,
+                enableGlobally: enableGlobally,
+                overwrite: overwriteExistingSkill
+            )
+
+        case .skillsRegistry(_, _, _, let parsed):
+            return try await importOmniSkill(
+                parsed: parsed,
+                targetProject: targetProject,
+                enableGlobally: enableGlobally,
+                overwrite: overwriteExistingSkill
+            )
+        }
+    }
+
+    private func importOmniSkill(
+        parsed: ParsedGitHubSkillURL,
+        targetProject: ProjectProfile?,
+        enableGlobally: Bool,
+        overwrite: Bool
+    ) async throws -> OmniImportResult {
+        var baseURL = parsed.repoCloneURL
+        if baseURL.hasSuffix(".git") {
+            baseURL = String(baseURL.dropLast(4))
+        }
+        let targetURL: String
+        if let branch = parsed.branch, !branch.isEmpty {
+            if let subpath = parsed.subpath, !subpath.isEmpty {
+                targetURL = "\(baseURL)/tree/\(branch)/\(subpath)"
+            } else {
+                targetURL = "\(baseURL)/tree/\(branch)"
+            }
+        } else {
+            // Leave branch nil so `git clone` uses the repo's default branch; `locateSkillDirectory` resolves `skills/<customId>`.
+            targetURL = baseURL
+        }
+
+        let imported = try await importVaultSkill(
+            fromGitHubURL: targetURL,
+            customId: parsed.suggestedSkillId,
+            overwrite: overwrite
+        )
+
+        if let targetProject, let projIdx = projects.firstIndex(where: { $0.id == targetProject.id }) {
+            projects[projIdx].enabledSkillIds.insert(imported.id)
+            triggerProjectSync(project: projects[projIdx], debounceNanoseconds: 0)
+        } else if enableGlobally {
+            globalSkillIds.insert(imported.id)
+            triggerSync(debounceNanoseconds: 0)
+        }
+
+        let summary = "Imported skill '\(imported.name)'"
+        return OmniImportResult(importedSkillIds: [imported.id], summary: summary)
+    }
+
+    // MARK: - Skills & Zero-I/O Local Skills Cache
+
     public func reloadSkills(syncUpdatedSkillId: String? = nil) {
         let scanner = self.skillScanner
         let aService = self.projectAuditService
@@ -660,11 +1476,30 @@ public final class AppState {
         }
     }
 
+    /// Strict zero-I/O cache lookup safe to call inside SwiftUI `View.body`.
+    /// Populate asynchronously via `loadData()` or `refreshProjectLocalSkills(for:)`.
     public func localSkills(for project: ProjectProfile) -> [SkillDefinition] {
-        if let cached = projectLocalSkills[project.id] {
-            return cached
-        }
-        return skillScanner.scanProjectLocalSkills(projectPath: project.path)
+        projectLocalSkills[project.id] ?? []
+    }
+
+    public func refreshProjectLocalSkills(for project: ProjectProfile) async {
+        let scanner = self.skillScanner
+        let path = project.path
+        let scanned = await Task.detached(priority: .utility) {
+            scanner.scanProjectLocalSkills(projectPath: path)
+        }.value
+        guard !Task.isCancelled else { return }
+        projectLocalSkills[project.id] = scanned
+    }
+
+    public func refreshAllProjectLocalSkills() async {
+        let scanner = self.skillScanner
+        let curProjects = self.projects
+        let scanned = await Task.detached(priority: .utility) {
+            scanner.scanAllProjectLocalSkills(projects: curProjects)
+        }.value
+        guard !Task.isCancelled else { return }
+        projectLocalSkills = scanned
     }
 
     public func safetyAudit(for project: ProjectProfile) -> ProjectSafetyAudit {
@@ -769,17 +1604,35 @@ public final class AppState {
     public func enableRecommendations(_ recs: [ResourceRecommendation], for projectId: String) {
         guard !recs.isEmpty, let index = projects.firstIndex(where: { $0.id == projectId }) else { return }
         var enabledKeys: Set<String> = []
+
+        // 1. Enable recommended plugins and skills first so MCP deduplication sees the complete enabled plugin set.
         for rec in recs {
             switch rec.kind {
-            case .mcp:
-                projects[index].enabledMCPServerIds.insert(rec.id)
-            case .skill:
-                projects[index].enabledSkillIds.insert(rec.id)
             case .plugin:
                 projects[index].enabledPluginIds.insert(rec.id)
+                enabledKeys.insert(rec.uniqueKey)
+            case .skill:
+                projects[index].enabledSkillIds.insert(rec.id)
+                enabledKeys.insert(rec.uniqueKey)
+            case .mcp:
+                break
+            }
+        }
+
+        // 2. Enable recommended MCPs only when not already bundled by an enabled plugin, then deduplicate existing MCPs.
+        let bundled = cachedBundledMCPIndex(forEnabledPluginIds: projects[index].enabledPluginIds)
+        let serverMap = Dictionary(uniqueKeysWithValues: servers.map { ($0.id, $0) })
+        for rec in recs where rec.kind == .mcp {
+            if bundled.conflictingPluginId(for: rec.id, server: serverMap[rec.id]) == nil {
+                projects[index].enabledMCPServerIds.insert(rec.id)
             }
             enabledKeys.insert(rec.uniqueKey)
         }
+        _ = deduplicateStandaloneMCPs(
+            in: &projects[index].enabledMCPServerIds,
+            againstEnabledPlugins: projects[index].enabledPluginIds
+        )
+
         projectRecommendations[projectId]?.removeAll { enabledKeys.contains($0.uniqueKey) }
         triggerProjectSync(project: projects[index], debounceNanoseconds: 150_000_000)
 
@@ -951,10 +1804,12 @@ public final class AppState {
         await vaultService.saveProjects(projects)
 
         let allProjects = self.projects
-        let rescannedPlugins = await Task.detached(priority: .userInitiated) {
-            pScanner.scanAllPlugins(projects: allProjects)
+        let (rescannedPlugins, bundledEntries) = await Task.detached(priority: .userInitiated) {
+            let p = pScanner.scanAllPlugins(projects: allProjects)
+            let bundled = Self.computeBundledMCPEntries(for: p)
+            return (p, bundled)
         }.value
-        self.plugins = rescannedPlugins
+        self.applyScannedPlugins(rescannedPlugins, bundledEntries: bundledEntries)
 
         let (rescannedServers, _) = await vaultService.scanAndIngestServers(projects: allProjects)
         self.servers = rescannedServers
@@ -1008,6 +1863,11 @@ public final class AppState {
     }
 
     // MARK: - External Application Launching
+
+    public func openProjectInTerminal(_ project: ProjectProfile) {
+        openTerminal(for: project.path)
+    }
+
     public func openTerminal(for projectPath: String) {
         let trimmed = projectPath.trimmingCharacters(in: .whitespacesAndNewlines)
         var isDir: ObjCBool = false
@@ -1019,23 +1879,21 @@ public final class AppState {
         }
 
         let projectURL = URL(fileURLWithPath: trimmed)
-        let terminalURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal")
-            ?? URL(fileURLWithPath: "/System/Applications/Utilities/Terminal.app")
+        let terminalURL = preferredTerminal.resolveApplicationURL()
 
-        // Never launch external Terminal.app or trigger LaunchServices UI during unit tests
-        guard NSClassFromString("XCTestCase") == nil,
-              ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else {
+        // Never launch external terminal apps or trigger LaunchServices UI during unit tests
+        guard !PathConstants.isRunningUnderTests else {
             statusMessage = "Terminal ready for: \(projectURL.lastPathComponent)"
             return
         }
 
         let config = NSWorkspace.OpenConfiguration()
         config.promptsUserIfNeeded = false
-        NSWorkspace.shared.open([projectURL], withApplicationAt: terminalURL, configuration: config) { _, error in
-            if let error {
-                Task { @MainActor [weak self] in
-                    self?.statusMessage = "Error opening Terminal: \(error.localizedDescription)"
-                }
+        NSWorkspace.shared.open([projectURL], withApplicationAt: terminalURL, configuration: config) { [weak self] _, error in
+            guard let error else { return }
+            let message = error.localizedDescription
+            Task { @MainActor [weak self] in
+                self?.statusMessage = "Error opening Terminal: \(message)"
             }
         }
     }
@@ -1186,6 +2044,11 @@ public final class AppState {
             projects[targetIndex].enabledPluginIds = sourceProject.enabledPluginIds
         }
 
+        _ = deduplicateStandaloneMCPs(
+            in: &projects[targetIndex].enabledMCPServerIds,
+            againstEnabledPlugins: projects[targetIndex].enabledPluginIds
+        )
+
         let updatedTarget = projects[targetIndex]
         triggerProjectSync(project: updatedTarget, debounceNanoseconds: 0)
         logSyncEvent(
@@ -1212,7 +2075,10 @@ public final class AppState {
         }
 
         if enableGlobally {
-            globalServerIds.insert(server.id)
+            let bundled = cachedBundledMCPIndex(forEnabledPluginIds: globalPluginIds)
+            if bundled.conflictingPluginId(for: server.id, server: server) == nil {
+                globalServerIds.insert(server.id)
+            }
         }
 
         await vaultService.saveServers(servers)

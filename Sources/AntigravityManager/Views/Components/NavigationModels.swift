@@ -1,6 +1,13 @@
 import Foundation
 
 public enum NavigationSection: Hashable, Sendable {
+    // v2.0 Library & Health sections
+    case libraryMCPs
+    case librarySkills
+    case libraryPlugins
+    case health
+
+    // Legacy / backward-compatible sections (kept compiling for existing views until Wave 3)
     case masterVault
     case globalCore
     case systemBuiltins

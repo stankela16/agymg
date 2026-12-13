@@ -1,14 +1,13 @@
 import SwiftUI
 import AppKit
 
-/// Apple HIG compliant menu bar commands structure.
-/// Implements standard macOS application menu hierarchy:
+/// Apple HIG compliant menu bar commands structure for agymg 2.0.
 /// - App Menu: About, Settings… (⌘,)
-/// - File Menu: New Project… (⌘N), Open Project… (⌘O), Open Recent submenu, Sync All (⌘S), Sync Active (⌥⌘S), Reveal Vault (⇧⌘R)
-/// - Edit Menu: Standard clipboard & find (TextEditingCommands)
-/// - View Menu: Section navigation (⌘1-⌘5) with native system checkmarks, Sidebar toggle (⌃⌘S), Reload Data (⌘R)
-/// - Window Menu: Bring All to Front, Open Control Center (⌘0)
-/// - Help Menu: Documentation, Apple HIG & Bjango guides, Report Issue
+/// - File Menu: New Project… (⌘N), Open Project… (⌘O), Import MCP or Skill… (⌘I), Open Recent, Sync All (⌘R), Sync Active (⌥⌘R), Reveal Vault (⇧⌘R)
+/// - Edit Menu: Standard clipboard & editing (TextEditingCommands), Find… (⌘F)
+/// - View Menu: Library & Health navigation (⌘1–⌘4), Quick Switcher… (⌘K), Toggle Inspector (⌥⌘I), Sidebar toggle (⌃⌘S)
+/// - Window Menu: Antigravity Control Center (⌘0)
+/// - Help Menu: agymg Documentation, Report an Issue
 public struct AntigravityCommands: Commands {
     @Bindable var state: AppState
 
@@ -17,8 +16,17 @@ public struct AntigravityCommands: Commands {
     }
 
     public var body: some Commands {
-        // MARK: - Standard Edit Menu (Undo, Redo, Cut, Copy, Paste, Select All)
+        // MARK: - Standard Edit Menu (Undo, Redo, Cut, Copy, Paste, Select All) + Search Focus
         TextEditingCommands()
+
+        CommandGroup(after: .textEditing) {
+            Divider()
+
+            Button("Find…") {
+                WindowRouter.shared.requestSearchFocus()
+            }
+            .keyboardShortcut("f", modifiers: [.command])
+        }
 
         // MARK: - Standard Sidebar Commands (Show/Hide Sidebar with ⌃⌘S)
         SidebarCommands()
@@ -34,6 +42,13 @@ public struct AntigravityCommands: Commands {
                 state.openProjectDialog()
             }
             .keyboardShortcut("o", modifiers: [.command])
+
+            Button("Import MCP or Skill…") {
+                WindowRouter.shared.requestOmniImport()
+            }
+            .keyboardShortcut("i", modifiers: [.command])
+
+            Divider()
 
             Menu("Open Recent") {
                 if state.projects.isEmpty {
@@ -54,7 +69,7 @@ public struct AntigravityCommands: Commands {
             Button("Sync All Workspaces") {
                 state.syncAll()
             }
-            .keyboardShortcut("s", modifiers: [.command])
+            .keyboardShortcut("r", modifiers: [.command])
             .disabled(state.isSyncing)
 
             Button("Sync Active Workspace") {
@@ -64,10 +79,15 @@ public struct AntigravityCommands: Commands {
                     state.syncAll()
                 }
             }
-            .keyboardShortcut("s", modifiers: [.command, .option])
+            .keyboardShortcut("r", modifiers: [.command, .option])
             .disabled(state.isSyncing)
 
             Divider()
+
+            Button("Reload System Data") {
+                Task { await state.loadData() }
+            }
+            .keyboardShortcut("r", modifiers: [.command, .option, .shift])
 
             Button("Reveal Master Vault in Finder") {
                 NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: PathConstants.vaultDirectory.path)
@@ -75,48 +95,45 @@ public struct AntigravityCommands: Commands {
             .keyboardShortcut("r", modifiers: [.command, .shift])
         }
 
-        // MARK: - View Menu (Native Checkmark Section Navigation)
+        // MARK: - View Menu (v2.0 Library & Health Navigation + Quick-Switcher + Inspector)
         CommandGroup(before: .sidebar) {
-            Toggle("Master Vault", isOn: Binding(
-                get: { state.navigationSelection == .masterVault },
-                set: { if $0 { state.navigationSelection = .masterVault; WindowRouter.triggerOpen() } }
+            Toggle("MCP Servers", isOn: Binding(
+                get: { state.navigationSelection == .libraryMCPs },
+                set: { if $0 { state.navigationSelection = .libraryMCPs; WindowRouter.triggerOpen() } }
             ))
             .keyboardShortcut("1", modifiers: [.command])
 
-            Toggle("Global Core", isOn: Binding(
-                get: { state.navigationSelection == .globalCore },
-                set: { if $0 { state.navigationSelection = .globalCore; WindowRouter.triggerOpen() } }
+            Toggle("Skills", isOn: Binding(
+                get: { state.navigationSelection == .librarySkills },
+                set: { if $0 { state.navigationSelection = .librarySkills; WindowRouter.triggerOpen() } }
             ))
             .keyboardShortcut("2", modifiers: [.command])
 
-            Toggle("Plugins Catalog", isOn: Binding(
-                get: { state.navigationSelection == .plugins },
-                set: { if $0 { state.navigationSelection = .plugins; WindowRouter.triggerOpen() } }
+            Toggle("Plugins", isOn: Binding(
+                get: { state.navigationSelection == .libraryPlugins },
+                set: { if $0 { state.navigationSelection = .libraryPlugins; WindowRouter.triggerOpen() } }
             ))
             .keyboardShortcut("3", modifiers: [.command])
 
-            Toggle("System Built-ins", isOn: Binding(
-                get: { state.navigationSelection == .systemBuiltins },
-                set: { if $0 { state.navigationSelection = .systemBuiltins; WindowRouter.triggerOpen() } }
+            Toggle("Health & Diagnostics", isOn: Binding(
+                get: { state.navigationSelection == .health },
+                set: { if $0 { state.navigationSelection = .health; WindowRouter.triggerOpen() } }
             ))
             .keyboardShortcut("4", modifiers: [.command])
 
-            Toggle("Sync Engine Logs", isOn: Binding(
-                get: { state.navigationSelection == .syncLogs },
-                set: { if $0 { state.navigationSelection = .syncLogs; WindowRouter.triggerOpen() } }
-            ))
-            .keyboardShortcut("5", modifiers: [.command])
-
             Divider()
+
+            Button("Quick Switcher…") {
+                WindowRouter.shared.toggleQuickSwitcher()
+            }
+            .keyboardShortcut("k", modifiers: [.command])
         }
 
         CommandGroup(after: .sidebar) {
-            Divider()
-
-            Button("Reload System Data") {
-                Task { await state.loadData() }
+            Button("Toggle Inspector") {
+                WindowRouter.shared.requestToggleInspector()
             }
-            .keyboardShortcut("r", modifiers: [.command])
+            .keyboardShortcut("i", modifiers: [.command, .option])
         }
 
         // MARK: - Window Menu
@@ -131,18 +148,6 @@ public struct AntigravityCommands: Commands {
         CommandGroup(replacing: .help) {
             Button("agymg Documentation") {
                 if let url = URL(string: "https://github.com/stankela16/agymg#readme") {
-                    NSWorkspace.shared.open(url)
-                }
-            }
-
-            Button("Apple macOS Human Interface Guidelines") {
-                if let url = URL(string: "https://developer.apple.com/design/human-interface-guidelines/designing-for-macos") {
-                    NSWorkspace.shared.open(url)
-                }
-            }
-
-            Button("Bjango Menu Bar Extras Guidelines") {
-                if let url = URL(string: "https://bjango.com/articles/designingmenubarextras/") {
                     NSWorkspace.shared.open(url)
                 }
             }

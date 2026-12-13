@@ -1,6 +1,29 @@
 import Foundation
 
 extension AppState {
+    // MARK: - Plugin-MCP Deduplication Helper
+
+    /// Removes standalone MCP server IDs that duplicate an MCP bundled inside any plugin in `enabledPluginIds`.
+    /// Uses the in-memory cached bundled MCP index (zero disk I/O on `@MainActor`).
+    @discardableResult
+    func deduplicateStandaloneMCPs(
+        in serverIds: inout Set<String>,
+        againstEnabledPlugins enabledPluginIds: Set<String>
+    ) -> [String] {
+        guard !serverIds.isEmpty, !enabledPluginIds.isEmpty else { return [] }
+        let bundledIndex = cachedBundledMCPIndex(forEnabledPluginIds: enabledPluginIds)
+        guard !bundledIndex.isEmpty else { return [] }
+        let serverMap = Dictionary(uniqueKeysWithValues: servers.map { ($0.id, $0) })
+        var removed: [String] = []
+        for serverId in serverIds.sorted() {
+            if bundledIndex.conflictingPluginId(for: serverId, server: serverMap[serverId]) != nil {
+                serverIds.remove(serverId)
+                removed.append(serverId)
+            }
+        }
+        return removed
+    }
+
     // MARK: - Global Toggles
     public func toggleGlobalServer(id: String) {
         let enabled: Bool
@@ -9,10 +32,7 @@ extension AppState {
             enabled = false
         } else {
             let server = servers.first(where: { $0.id == id })
-            let bundledIndex = PluginScannerService.bundledMCPIndex(
-                for: plugins,
-                enabledPluginIds: globalPluginIds
-            )
+            let bundledIndex = cachedBundledMCPIndex(forEnabledPluginIds: globalPluginIds)
             if let ownerPlugin = bundledIndex.conflictingPluginId(for: id, server: server) {
                 let pluginName = plugins.first(where: { $0.id == ownerPlugin })?.name ?? ownerPlugin
                 showPopoverFeedback(
@@ -61,14 +81,7 @@ extension AppState {
         } else {
             globalPluginIds.insert(id)
             enabled = true
-            let bundledIndex = PluginScannerService.bundledMCPIndex(for: plugins, enabledPluginIds: [id])
-            let serverMap = Dictionary(uniqueKeysWithValues: servers.map { ($0.id, $0) })
-            for serverId in globalServerIds.sorted() {
-                if bundledIndex.conflictingPluginId(for: serverId, server: serverMap[serverId]) != nil {
-                    globalServerIds.remove(serverId)
-                    replacedMCPs.append(serverId)
-                }
-            }
+            replacedMCPs = deduplicateStandaloneMCPs(in: &globalServerIds, againstEnabledPlugins: [id])
         }
         triggerSync(debounceNanoseconds: 250_000_000)
         let plugin = plugins.first(where: { $0.id == id })
@@ -130,7 +143,8 @@ extension AppState {
         )
     }
 
-    /// Demotes a Global Core resource into Project Scope for the specified projects only.
+    /// Demotes a Global Core resource into Project Scope for the specified projects only,
+    /// enforcing plugin-MCP deduplication on each target project.
     public func demoteGlobalResourceToProjects(kind: ManagedResourceKind, id: String, projectIds: [String]) {
         let targetSet = Set(projectIds)
         switch kind {
@@ -142,15 +156,23 @@ extension AppState {
             globalPluginIds.remove(id)
         }
 
+        let targetServer = kind == .mcp ? servers.first(where: { $0.id == id }) : nil
         var affectedProjects: [ProjectProfile] = []
         for idx in projects.indices where targetSet.contains(projects[idx].id) {
             switch kind {
             case .mcp:
-                projects[idx].enabledMCPServerIds.insert(id)
+                let bundled = cachedBundledMCPIndex(forEnabledPluginIds: projects[idx].enabledPluginIds)
+                if bundled.conflictingPluginId(for: id, server: targetServer) == nil {
+                    projects[idx].enabledMCPServerIds.insert(id)
+                }
             case .skill:
                 projects[idx].enabledSkillIds.insert(id)
             case .plugin:
                 projects[idx].enabledPluginIds.insert(id)
+                _ = deduplicateStandaloneMCPs(
+                    in: &projects[idx].enabledMCPServerIds,
+                    againstEnabledPlugins: projects[idx].enabledPluginIds
+                )
             }
             affectedProjects.append(projects[idx])
         }
@@ -187,10 +209,7 @@ extension AppState {
             enabled = false
         } else {
             let server = servers.first(where: { $0.id == serverId })
-            let bundledIndex = PluginScannerService.bundledMCPIndex(
-                for: plugins,
-                enabledPluginIds: projects[index].enabledPluginIds
-            )
+            let bundledIndex = cachedBundledMCPIndex(forEnabledPluginIds: projects[index].enabledPluginIds)
             if let ownerPlugin = bundledIndex.conflictingPluginId(for: serverId, server: server) {
                 let pluginName = plugins.first(where: { $0.id == ownerPlugin })?.name ?? ownerPlugin
                 showPopoverFeedback(
@@ -241,14 +260,10 @@ extension AppState {
         } else {
             projects[index].enabledPluginIds.insert(pluginId)
             enabled = true
-            let bundledIndex = PluginScannerService.bundledMCPIndex(for: plugins, enabledPluginIds: [pluginId])
-            let serverMap = Dictionary(uniqueKeysWithValues: servers.map { ($0.id, $0) })
-            for serverId in projects[index].enabledMCPServerIds.sorted() {
-                if bundledIndex.conflictingPluginId(for: serverId, server: serverMap[serverId]) != nil {
-                    projects[index].enabledMCPServerIds.remove(serverId)
-                    replacedMCPs.append(serverId)
-                }
-            }
+            replacedMCPs = deduplicateStandaloneMCPs(
+                in: &projects[index].enabledMCPServerIds,
+                againstEnabledPlugins: [pluginId]
+            )
         }
         triggerProjectSync(project: projects[index], debounceNanoseconds: 250_000_000)
         let plugin = plugins.first(where: { $0.id == pluginId })
@@ -325,6 +340,7 @@ extension AppState {
             )
             await self.refreshAllRecommendations()
             await self.refreshDiagnostics()
+            await self.refreshGuardrails()
         } catch {
             guard !Task.isCancelled else { return }
             let duration = CFAbsoluteTimeGetCurrent() - startTime
@@ -365,6 +381,7 @@ extension AppState {
         let curServers = self.servers
         let curSkills = self.skills
         let curPlugins = self.plugins
+        let curGlobalP = self.globalPluginIds
 
         do {
             await self.vaultService.saveProjects(curProjects)
@@ -373,7 +390,8 @@ extension AppState {
                 project: currentProject,
                 allServers: curServers,
                 allSkills: curSkills,
-                allPlugins: curPlugins
+                allPlugins: curPlugins,
+                globalEnabledPluginIds: curGlobalP
             )
             guard !Task.isCancelled else { return }
             let duration = CFAbsoluteTimeGetCurrent() - startTime
@@ -390,6 +408,7 @@ extension AppState {
             await self.refreshSafetyAudit(for: currentProject)
             await self.refreshRecommendations(for: currentProject.id)
             await self.refreshDiagnostics()
+            await self.refreshGuardrails()
         } catch {
             guard !Task.isCancelled else { return }
             let duration = CFAbsoluteTimeGetCurrent() - startTime
@@ -416,6 +435,16 @@ extension AppState {
 
     public func syncAll() {
         guard !isSyncing else { return }
+
+        // Cancel pending debounced writes so stale snapshots can never clobber a full sync.
+        lastLocalChangeDate = Date()
+        syncDebounceTask?.cancel()
+        syncDebounceTask = nil
+        for (_, task) in projectSyncDebounceTasks {
+            task.cancel()
+        }
+        projectSyncDebounceTasks.removeAll()
+
         isSyncing = true
         statusMessage = "Synchronizing all components..."
 
@@ -464,6 +493,7 @@ extension AppState {
                 )
                 await self.refreshAllSafetyAudits()
                 await self.refreshDiagnostics()
+                await self.refreshGuardrails()
             } catch {
                 guard let self, !Task.isCancelled else { return }
                 let duration = CFAbsoluteTimeGetCurrent() - startTime
@@ -513,8 +543,9 @@ extension AppState {
     }
 
     /// Servers inside plugins are written to Claude by the plugin sync and do not belong in the Vault catalog.
+    /// Reads strictly from the in-memory cached bundled MCP index.
     private func pluginBundledServerIds() -> Set<String> {
-        PluginScannerService.bundledMCPIndex(for: plugins).allServerIds
+        cachedBundledMCPIndex(forEnabledPluginIds: nil).allServerIds
     }
 
     public func refreshProjects() async {
@@ -532,6 +563,8 @@ extension AppState {
             }
             self.skills = rescannedSkills
             self.builtinSkills = rescannedBuiltins
+            await refreshVaultLoadWarning()
+            await refreshPresets()
             statusMessage = "Refreshed: \(self.servers.count) MCP servers, \(rescannedSkills.count) skills"
             return
         }
@@ -575,14 +608,15 @@ extension AppState {
 
         let projectsForScanning = updated
         let aService = self.projectAuditService
-        let (rescannedPlugins, rescannedLocalSkills, rescannedAudits) = await Task.detached(priority: .userInitiated) {
+        let (rescannedPlugins, bundledEntries, rescannedLocalSkills, rescannedAudits) = await Task.detached(priority: .userInitiated) {
             let plugins = pScanner.scanAllPlugins(projects: projectsForScanning)
+            let bundled = Self.computeBundledMCPEntries(for: plugins)
             let localSkills = sScanner.scanAllProjectLocalSkills(projects: projectsForScanning)
             var audits: [String: ProjectSafetyAudit] = [:]
             for p in projectsForScanning {
                 audits[p.id] = aService.audit(project: p)
             }
-            return (plugins, localSkills, audits)
+            return (plugins, bundled, localSkills, audits)
         }.value
 
         let (rescannedServers, newGlobalServerIds) = await vaultService.scanAndIngestServers(projects: updated)
@@ -596,12 +630,15 @@ extension AppState {
         }
 
         self.skills = rescannedSkills
-        self.plugins = rescannedPlugins
+        self.applyScannedPlugins(rescannedPlugins, bundledEntries: bundledEntries)
         self.builtinSkills = rescannedBuiltins
         self.projectLocalSkills = rescannedLocalSkills
         self.projectSafetyAudits = rescannedAudits
+        await refreshVaultLoadWarning()
+        await refreshPresets()
         await refreshAllRecommendations()
         await refreshDiagnostics()
+        await refreshGuardrails()
 
         if selectedProjectId == nil || !updated.contains(where: { $0.id == selectedProjectId }) {
             selectedProjectId = updated.first?.id

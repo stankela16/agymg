@@ -31,10 +31,11 @@ public struct ProjectPluginsTab: View {
     }
 
     private var filteredPlugins: [PluginDefinition] {
-        state.plugins.filter { plugin in
-            searchText.isEmpty ||
-                plugin.name.localizedCaseInsensitiveContains(searchText) ||
-                plugin.id.localizedCaseInsensitiveContains(searchText)
+        let query = searchText
+        return state.plugins.filter { plugin in
+            query.isEmpty ||
+                plugin.name.localizedCaseInsensitiveContains(query) ||
+                plugin.id.localizedCaseInsensitiveContains(query)
         }
     }
 

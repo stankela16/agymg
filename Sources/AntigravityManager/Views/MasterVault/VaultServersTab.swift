@@ -28,12 +28,14 @@ public struct VaultServersTab: View {
     }
 
     private var filteredServers: [MCPServerDefinition] {
-        state.servers.filter { server in
-            let matchesCategory = selectedCategory == "All" || server.category == selectedCategory
-            let matchesSearch = searchText.isEmpty ||
-                server.name.localizedCaseInsensitiveContains(searchText) ||
-                server.id.localizedCaseInsensitiveContains(searchText) ||
-                server.summary.localizedCaseInsensitiveContains(searchText)
+        let category = selectedCategory
+        let query = searchText
+        return state.servers.filter { server in
+            let matchesCategory = category == "All" || server.category == category
+            let matchesSearch = query.isEmpty ||
+                server.name.localizedCaseInsensitiveContains(query) ||
+                server.id.localizedCaseInsensitiveContains(query) ||
+                server.summary.localizedCaseInsensitiveContains(query)
             return matchesCategory && matchesSearch
         }
     }
