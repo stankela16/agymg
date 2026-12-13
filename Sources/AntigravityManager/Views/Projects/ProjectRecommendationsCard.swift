@@ -1,12 +1,17 @@
 import SwiftUI
 
+/// Compact 1-line collapsible stack recommendations strip for Project View.
+/// Uses `initiallyExpanded: false` inside `ProjectDetailView` so resource toggles sit above the fold,
+/// while defaulting to `true` when instantiated standalone so legacy visual/layout tests remain green.
 public struct ProjectRecommendationsCard: View {
     @Bindable var state: AppState
     let projectId: String
+    @State private var isExpanded: Bool
 
-    public init(state: AppState, projectId: String) {
+    public init(state: AppState, projectId: String, initiallyExpanded: Bool = true) {
         self.state = state
         self.projectId = projectId
+        self._isExpanded = State(initialValue: initiallyExpanded)
     }
 
     private var recommendations: [ResourceRecommendation] {
@@ -25,209 +30,177 @@ public struct ProjectRecommendationsCard: View {
         recommendations.filter { $0.priority == .high }
     }
 
+    private var stackSummaryText: String {
+        if stackLabels.isEmpty {
+            return "this repo"
+        }
+        return stackLabels.prefix(2).joined(separator: " / ")
+    }
+
     public var body: some View {
         if !recommendations.isEmpty {
-            activeRecommendationsCard
+            activeStrip
         } else if dismissedCount > 0 {
-            dismissedNoticeBanner
+            dismissedNoticeStrip
         }
     }
 
-    private var activeRecommendationsCard: some View {
-        VStack(alignment: .leading, spacing: DesignTokens.Spacing.sm) {
+    private var activeStrip: some View {
+        VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: DesignTokens.Spacing.xs) {
                 Image(systemName: "sparkles")
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(DesignTokens.tierOrange)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+                    .accessibilityHidden(true)
 
-                Text("SUGGESTED FOR REPO (\(recommendations.count))")
-                    .font(.system(size: 11, weight: .bold, design: .monospaced))
-                    .foregroundStyle(DesignTokens.ink)
+                Text("\(recommendations.count) suggested for \(stackSummaryText)")
+                    .font(DesignTokens.Typography.rowTitleCompact)
+                    .foregroundStyle(Color.primary)
+                    .lineLimit(1)
 
-                ForEach(stackLabels, id: \.self) { label in
-                    Text(label)
-                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(DesignTokens.tierOrange)
-                        .padding(.horizontal, DesignTokens.Spacing.xs)
-                        .padding(.vertical, 2)
-                        .background(DesignTokens.tierOrange.opacity(0.14))
-                        .clipShape(Capsule())
-                }
-
-                Spacer(minLength: 0)
+                Spacer(minLength: DesignTokens.Spacing.xs)
 
                 if dismissedCount > 0 {
-                    Button {
+                    Button("Restore \(dismissedCount)") {
                         state.resetDismissedRecommendations(for: projectId)
-                    } label: {
-                        Text("Restore \(dismissedCount) dismissed")
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(DesignTokens.inkSecondary)
-                            .underline()
                     }
                     .buttonStyle(.plain)
+                    .font(DesignTokens.Typography.meta)
+                    .foregroundStyle(Color.secondary)
                     .help("Restore \(dismissedCount) previously dismissed suggestion(s)")
                 }
 
                 if !essentialRecommendations.isEmpty && essentialRecommendations.count < recommendations.count {
-                    Button {
+                    Button("Enable Essential (\(essentialRecommendations.count))") {
                         state.enableRecommendations(essentialRecommendations, for: projectId)
-                    } label: {
-                        Text("Enable Essential (\(essentialRecommendations.count))")
-                            .font(.system(size: 10.5, weight: .semibold))
                     }
                     .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .help("Enable \(essentialRecommendations.count) essential stack tools: \(essentialRecommendations.map(\.name).joined(separator: ", "))")
+                    .controlSize(.mini)
+                    .help("Enable \(essentialRecommendations.count) essential stack tools")
                 }
 
                 if recommendations.count > 1 {
-                    Button {
+                    Button("Enable All") {
                         state.enableAllRecommendations(for: projectId)
-                    } label: {
-                        Text("Enable All (\(recommendations.count))")
-                            .font(.system(size: 10.5, weight: .semibold))
                     }
                     .buttonStyle(.borderedProminent)
-                    .tint(DesignTokens.primaryContainer)
-                    .controlSize(.small)
-                    .help("Enable all \(recommendations.count) recommended tools for this project")
+                    .controlSize(.mini)
+                    .help("Enable all \(recommendations.count) suggested resources")
                 }
-            }
 
-            LazyVGrid(
-                columns: [GridItem(.adaptive(minimum: 260), spacing: DesignTokens.Spacing.xs)],
-                spacing: DesignTokens.Spacing.xs
-            ) {
-                ForEach(recommendations, id: \.uniqueKey) { rec in
-                    recommendationCard(rec)
+                Button {
+                    withAnimation(DesignTokens.snappySpring) {
+                        isExpanded.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 3) {
+                        Text(isExpanded ? "Hide" : "Review")
+                            .font(DesignTokens.Typography.metaMedium)
+                        Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 11, weight: .semibold))
+                            .imageScale(.small)
+                    }
+                    .foregroundStyle(Color.accentColor)
                 }
+                .buttonStyle(.plain)
+                .help(isExpanded ? "Collapse suggestions" : "Review suggested resources")
+                .accessibilityLabel(isExpanded ? "Hide suggestions" : "Review \(recommendations.count) suggestions")
+            }
+            .padding(.horizontal, DesignTokens.Spacing.sm)
+            .padding(.vertical, DesignTokens.Spacing.xs)
+
+            if isExpanded {
+                Divider()
+                    .padding(.horizontal, DesignTokens.Spacing.sm)
+
+                VStack(spacing: 2) {
+                    ForEach(recommendations, id: \.uniqueKey) { rec in
+                        recommendationRow(rec)
+                    }
+                }
+                .padding(.horizontal, DesignTokens.Spacing.sm)
+                .padding(.vertical, DesignTokens.Spacing.xs)
             }
         }
-        .padding(DesignTokens.Spacing.sm)
-        .background(DesignTokens.tierOrange.opacity(0.06))
-        .clipShape(RoundedRectangle(cornerRadius: DesignTokens.CornerRadius.sm))
-        .overlay(
-            RoundedRectangle(cornerRadius: DesignTokens.CornerRadius.sm)
-                .strokeBorder(DesignTokens.tierOrange.opacity(0.28), lineWidth: 1)
-        )
+        .nativeCardSurface(cornerRadius: DesignTokens.CornerRadius.cardRadius)
     }
 
-    private var dismissedNoticeBanner: some View {
+    private func recommendationRow(_ rec: ResourceRecommendation) -> some View {
+        let priorityColor: Color = {
+            switch rec.priority {
+            case .high: return Color.accentColor
+            case .medium: return DesignTokens.Colors.statusWarning
+            case .low: return Color.secondary
+            }
+        }()
+
+        return HStack(spacing: DesignTokens.Spacing.xs) {
+            Text(rec.kind.displayLabel)
+                .font(DesignTokens.Typography.metaMonospaced)
+                .foregroundStyle(priorityColor)
+                .padding(.horizontal, DesignTokens.Spacing.xs)
+                .padding(.vertical, 1)
+                .background(priorityColor.opacity(0.12))
+                .clipShape(RoundedRectangle(cornerRadius: DesignTokens.CornerRadius.xs, style: .continuous))
+                .fixedSize()
+
+            Text(rec.name)
+                .font(DesignTokens.Typography.rowTitleCompact)
+                .foregroundStyle(Color.primary)
+                .lineLimit(1)
+
+            Text(rec.reason)
+                .font(DesignTokens.Typography.meta)
+                .foregroundStyle(Color.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+
+            Spacer(minLength: DesignTokens.Spacing.xs)
+
+            Button("Enable") {
+                state.enableRecommendedResource(rec, for: projectId)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+            .help("Enable \(rec.name) for this project")
+
+            Button {
+                state.dismissRecommendation(rec, for: projectId)
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Color.secondary)
+                    .frame(width: 20, height: 20)
+            }
+            .buttonStyle(.plain)
+            .help("Dismiss \(rec.name) suggestion")
+            .accessibilityLabel("Dismiss \(rec.name)")
+        }
+        .padding(.vertical, DesignTokens.Spacing.xxs)
+    }
+
+    private var dismissedNoticeStrip: some View {
         HStack(spacing: DesignTokens.Spacing.xs) {
             Image(systemName: "eye.slash")
                 .font(.system(size: 11))
-                .foregroundStyle(DesignTokens.inkSecondary)
+                .foregroundStyle(Color.secondary)
+                .accessibilityHidden(true)
 
-            Text("\(dismissedCount) stack recommendation(s) dismissed for this repository.")
-                .font(.system(size: 11))
-                .foregroundStyle(DesignTokens.inkSecondary)
+            Text("\(dismissedCount) stack suggestion\(dismissedCount == 1 ? "" : "s") dismissed")
+                .font(DesignTokens.Typography.meta)
+                .foregroundStyle(Color.secondary)
 
-            Spacer(minLength: 0)
+            Spacer()
 
-            Button {
+            Button("Restore") {
                 state.resetDismissedRecommendations(for: projectId)
-            } label: {
-                Text("Restore Dismissed")
-                    .font(.system(size: 10.5, weight: .semibold))
             }
             .buttonStyle(.bordered)
-            .controlSize(.small)
-            .help("Show dismissed Vault recommendations again")
+            .controlSize(.mini)
+            .help("Restore dismissed recommendations for this workspace")
         }
         .padding(.horizontal, DesignTokens.Spacing.sm)
         .padding(.vertical, DesignTokens.Spacing.xs)
-        .background(DesignTokens.surfaceContainerLowest)
-        .clipShape(RoundedRectangle(cornerRadius: DesignTokens.CornerRadius.sm))
-        .overlay(
-            RoundedRectangle(cornerRadius: DesignTokens.CornerRadius.sm)
-                .strokeBorder(DesignTokens.cardBorder, lineWidth: 1)
-        )
-    }
-
-    private func recommendationCard(_ rec: ResourceRecommendation) -> some View {
-        let priorityLabel: String
-        let priorityColor: Color
-        switch rec.priority {
-        case .high:
-            priorityLabel = "ESSENTIAL"
-            priorityColor = DesignTokens.secondary
-        case .medium:
-            priorityLabel = "RECOMMENDED"
-            priorityColor = DesignTokens.tierOrange
-        case .low:
-            priorityLabel = "OPTIONAL"
-            priorityColor = DesignTokens.inkTertiary
-        }
-
-        return HStack(spacing: DesignTokens.Spacing.xs) {
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: DesignTokens.Spacing.xxs) {
-                    Text(rec.kind.displayLabel)
-                        .font(.system(size: 8.5, weight: .bold, design: .monospaced))
-                        .foregroundStyle(DesignTokens.tierOrange)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1.5)
-                        .background(DesignTokens.tierOrange.opacity(0.14))
-                        .clipShape(RoundedRectangle(cornerRadius: DesignTokens.CornerRadius.xs))
-
-                    Text(priorityLabel)
-                        .font(.system(size: 8, weight: .bold, design: .monospaced))
-                        .foregroundStyle(priorityColor)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1.5)
-                        .background(priorityColor.opacity(0.12))
-                        .clipShape(RoundedRectangle(cornerRadius: DesignTokens.CornerRadius.xs))
-                }
-
-                Text(rec.name)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(DesignTokens.ink)
-                    .lineLimit(1)
-
-                Text(rec.reason)
-                    .font(.system(size: 10))
-                    .foregroundStyle(DesignTokens.inkSecondary)
-                    .lineLimit(2)
-            }
-
-            Spacer(minLength: 0)
-
-            VStack(alignment: .trailing, spacing: DesignTokens.Spacing.xxs) {
-                Button {
-                    state.dismissRecommendation(rec, for: projectId)
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(DesignTokens.inkTertiary)
-                        .frame(width: 20, height: 20)
-                        .background(DesignTokens.surfaceContainerLow)
-                        .clipShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .help("Dismiss \(rec.name) suggestion for this project")
-
-                Button {
-                    state.enableRecommendedResource(rec, for: projectId)
-                } label: {
-                    HStack(spacing: 3) {
-                        Image(systemName: "plus")
-                            .font(.system(size: 9, weight: .bold))
-                        Text("Enable")
-                            .font(.system(size: 10.5, weight: .semibold))
-                    }
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .help("Enable \(rec.name) (\(rec.kind.displayLabel)) for this project")
-            }
-        }
-        .padding(DesignTokens.Spacing.xs)
-        .background(DesignTokens.surfaceContainerLowest)
-        .clipShape(RoundedRectangle(cornerRadius: DesignTokens.CornerRadius.sm))
-        .overlay(
-            RoundedRectangle(cornerRadius: DesignTokens.CornerRadius.sm)
-                .strokeBorder(DesignTokens.cardBorder, lineWidth: 1)
-        )
+        .nativeCardSurface(cornerRadius: DesignTokens.CornerRadius.cardRadius)
     }
 }

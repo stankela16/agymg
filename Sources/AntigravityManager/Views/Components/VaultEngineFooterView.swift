@@ -1,5 +1,7 @@
 import SwiftUI
 
+/// Legacy sidebar engine footer retained solely for backward-compatible test compilation.
+/// Removed from the live v2.0 `ControlCenterSidebar` in favor of the single toolbar status pill.
 public struct VaultEngineFooterView: View {
     var state: AppState? = nil
 
@@ -9,10 +11,10 @@ public struct VaultEngineFooterView: View {
 
     private var statusBadge: (label: String, color: Color, background: Color) {
         guard let state else {
-            return ("READY", DesignTokens.Colors.statusSuccess, DesignTokens.Colors.statusSuccessBg)
+            return ("Ready", DesignTokens.Colors.statusSuccess, DesignTokens.Colors.statusSuccessBg)
         }
         if state.isSyncing {
-            return ("SYNCING", DesignTokens.tierOrange, DesignTokens.tierOrange.opacity(0.14))
+            return ("Syncing", DesignTokens.Colors.statusSyncing, DesignTokens.Colors.statusSyncingBg)
         }
         let activeServerIds = state.globalServerIds.union(state.projects.flatMap(\.enabledMCPServerIds))
         let activeHealth = state.mcpHealthByServerId.filter { activeServerIds.contains($0.key) }.values
@@ -21,7 +23,7 @@ public struct VaultEngineFooterView: View {
         let driftErrors = state.driftIssues.filter { $0.severity == .error }.count
         let totalErrors = auditFailed + mcpErrors + driftErrors
         if totalErrors > 0 {
-            return ("\(totalErrors) ERR", DesignTokens.Colors.statusError, DesignTokens.Colors.statusErrorBg)
+            return ("\(totalErrors) err", DesignTokens.Colors.statusError, DesignTokens.Colors.statusErrorBg)
         }
 
         let auditWarn = state.projects.filter { proj in
@@ -31,46 +33,36 @@ public struct VaultEngineFooterView: View {
         let driftWarnings = state.driftIssues.filter { $0.severity == .warning }.count
         let totalWarnings = auditWarn + mcpWarnings + driftWarnings
         if totalWarnings > 0 {
-            return ("\(totalWarnings) WARN", DesignTokens.tierOrange, DesignTokens.tierOrange.opacity(0.14))
+            return ("\(totalWarnings) warn", DesignTokens.Colors.statusWarning, DesignTokens.Colors.statusWarningBg)
         }
-        return ("READY", DesignTokens.Colors.statusSuccess, DesignTokens.Colors.statusSuccessBg)
+        return ("Ready", DesignTokens.Colors.statusSuccess, DesignTokens.Colors.statusSuccessBg)
     }
 
     public var body: some View {
         let status = statusBadge
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: DesignTokens.Spacing.xxs) {
             HStack {
-                Text("VAULT ENGINE")
-                    .font(.system(size: 10, weight: .bold, design: .monospaced))
-                    .foregroundStyle(DesignTokens.inkSecondary)
+                Text("Master Vault")
+                    .font(DesignTokens.Typography.metaMedium)
+                    .foregroundStyle(Color.primary)
                 Spacer()
                 Text(status.label)
-                    .font(.system(size: 9, weight: .bold, design: .monospaced))
+                    .font(DesignTokens.Typography.metaMedium)
                     .foregroundStyle(status.color)
-                    .padding(.horizontal, 6)
+                    .padding(.horizontal, DesignTokens.Spacing.xs)
                     .padding(.vertical, 2)
                     .background(status.background)
-                    .clipShape(RoundedRectangle(cornerRadius: 4))
+                    .clipShape(Capsule())
             }
 
             Text("~/.gemini/manager-vault/")
-                .font(.system(size: 10, design: .monospaced))
-                .foregroundStyle(DesignTokens.inkTertiary)
+                .font(DesignTokens.Typography.code)
+                .foregroundStyle(Color.secondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
-
-            HStack(spacing: 4) {
-                Circle().fill(status.color).frame(width: 5, height: 5)
-                Text(state?.isSyncing == true ? "Synchronizing..." : "Connected")
-                    .font(.system(size: 10))
-                    .foregroundStyle(DesignTokens.inkSecondary)
-                Spacer()
-            }
         }
-        .padding(12)
-        .background(DesignTokens.surfaceContainerLowest)
-        .clipShape(RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(DesignTokens.cardBorder, lineWidth: 1))
-        .padding(8)
+        .padding(DesignTokens.Spacing.sm)
+        .nativeCardSurface(cornerRadius: DesignTokens.CornerRadius.cardRadius)
+        .padding(DesignTokens.Spacing.xs)
     }
 }

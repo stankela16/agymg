@@ -9,7 +9,14 @@ public struct HeroBannerStatItem: Identifiable, Sendable {
     public let tint: Color
     public let subtitle: String
 
-    public init(id: String = UUID().uuidString, label: String, value: String, icon: String, tint: Color = DesignTokens.primary, subtitle: String = "Engine") {
+    public init(
+        id: String = UUID().uuidString,
+        label: String,
+        value: String,
+        icon: String,
+        tint: Color = DesignTokens.primary,
+        subtitle: String = "Master Vault"
+    ) {
         self.id = id
         self.label = label
         self.value = value
@@ -19,6 +26,8 @@ public struct HeroBannerStatItem: Identifiable, Sendable {
     }
 }
 
+/// Legacy banner component retained for backward compatibility with older views/tests.
+/// Removed from the live v2.0 Control Center UI; all fake daemon labels and hardcoded gauges are stripped.
 public struct HeroBannerView: View {
     public let title: String
     public let subtitle: String?
@@ -35,7 +44,7 @@ public struct HeroBannerView: View {
         subtitle: String? = nil,
         tagText: String? = nil,
         iconName: String = "folder.fill",
-        iconGradient: LinearGradient = DesignTokens.Gradients.djiEngineering,
+        iconGradient: LinearGradient = DesignTokens.Gradients.brandAccent,
         revealPath: String? = nil,
         stats: [HeroBannerStatItem] = []
     ) {
@@ -49,102 +58,99 @@ public struct HeroBannerView: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: DesignTokens.Spacing.lg) {
-            topIdentityStrip
+        VStack(alignment: .leading, spacing: DesignTokens.Spacing.sm) {
+            HStack(spacing: DesignTokens.Spacing.sm) {
+                Image(systemName: iconName)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+                    .accessibilityHidden(true)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(Color.primary)
+
+                    if let subtitle, !subtitle.isEmpty {
+                        Text(subtitle)
+                            .font(DesignTokens.Typography.body)
+                            .foregroundStyle(Color.secondary)
+                    }
+                }
+
+                Spacer()
+
+                if let revealPath {
+                    pathPill(path: revealPath)
+                }
+            }
+
             if !stats.isEmpty {
                 LazyVGrid(
-                    columns: [GridItem(.adaptive(minimum: 140), spacing: DesignTokens.Spacing.md)],
-                    spacing: DesignTokens.Spacing.md
+                    columns: [GridItem(.adaptive(minimum: 140), spacing: DesignTokens.Spacing.sm)],
+                    spacing: DesignTokens.Spacing.sm
                 ) {
-                    ForEach(stats) { telemetryCard(item: $0) }
+                    ForEach(stats) { statTile(item: $0) }
                 }
             }
         }
-        .padding(.horizontal, DesignTokens.Spacing.xl)
-        .padding(.top, DesignTokens.Spacing.xl)
-    }
-
-    private var topIdentityStrip: some View {
-        VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
-            HStack(spacing: DesignTokens.Spacing.xs) {
-                Text("WORKSPACE CLUSTER").font(.system(size: 10, weight: .bold)).foregroundStyle(DesignTokens.tierOrange)
-                Text("•").foregroundStyle(DesignTokens.inkTertiary)
-                Text("NODE DAEMON #4029").font(.system(size: 11)).foregroundStyle(DesignTokens.inkTertiary)
-            }
-            HStack(spacing: DesignTokens.Spacing.md) {
-                Text(title).font(.system(size: 30, weight: .semibold)).foregroundStyle(DesignTokens.ink)
-                HStack(spacing: 5) {
-                    Circle().fill(DesignTokens.Colors.statusSuccess).frame(width: 7, height: 7)
-                    Text("ONLINE").font(.system(size: 11, weight: .bold)).foregroundStyle(DesignTokens.Colors.statusSuccess)
-                }
-                .padding(.horizontal, 9).padding(.vertical, 4).background(DesignTokens.Colors.statusSuccessBg).clipShape(Capsule())
-                .overlay(Capsule().strokeBorder(DesignTokens.Colors.statusSuccess.opacity(0.25), lineWidth: 0.5))
-
-                Text("v\(CLIRunner.currentVersion)").font(.system(size: 11, weight: .medium)).foregroundStyle(DesignTokens.inkSecondary)
-                    .padding(.horizontal, 8).padding(.vertical, 3).background(DesignTokens.surfaceContainerLowest).clipShape(Capsule())
-                    .overlay(Capsule().strokeBorder(DesignTokens.cardBorder, lineWidth: 0.5))
-
-                if let revealPath { pathPill(path: revealPath) }
-                Spacer()
-            }
-        }
+        .padding(.horizontal, DesignTokens.Spacing.md)
+        .padding(.top, DesignTokens.Spacing.md)
     }
 
     private func pathPill(path: String) -> some View {
-        HStack(spacing: 5) {
-            Image(systemName: "folder").font(.system(size: 11)).foregroundStyle(DesignTokens.inkTertiary)
-            Text(path).font(.system(size: 11, weight: .medium, design: .monospaced))
-                .foregroundStyle(DesignTokens.inkSecondary).lineLimit(1).truncationMode(.middle)
+        HStack(spacing: DesignTokens.Spacing.xxs) {
+            Image(systemName: "folder")
+                .font(.system(size: 11))
+                .foregroundStyle(Color.secondary)
+            Text(path)
+                .font(DesignTokens.Typography.code)
+                .foregroundStyle(Color.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
             Button {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(path, forType: .string)
                 withAnimation(DesignTokens.snappySpring) { isPathCopied = true }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 1_400_000_000)
                     withAnimation(DesignTokens.snappySpring) { isPathCopied = false }
                 }
             } label: {
-                Image(systemName: isPathCopied ? "checkmark" : "doc.on.doc").font(.system(size: 10))
-                    .foregroundStyle(isPathCopied ? DesignTokens.primary : DesignTokens.inkTertiary)
+                Image(systemName: isPathCopied ? "checkmark" : "doc.on.doc")
+                    .font(.system(size: 11))
+                    .foregroundStyle(isPathCopied ? DesignTokens.Colors.statusSuccess : Color.secondary)
             }
-            .buttonStyle(.plain).help("Copy directory path")
+            .buttonStyle(.plain)
+            .help("Copy directory path")
+            .accessibilityLabel("Copy directory path")
         }
-        .padding(.horizontal, 10).padding(.vertical, 4)
-        .background(DesignTokens.surfaceContainerLowest)
-        .clipShape(Capsule())
-        .overlay(Capsule().strokeBorder(DesignTokens.cardBorder, lineWidth: 1))
+        .padding(.horizontal, DesignTokens.Spacing.xs)
+        .padding(.vertical, DesignTokens.Spacing.xxs)
+        .nativeCardSurface(cornerRadius: DesignTokens.CornerRadius.pillRadius)
     }
 
-    private func telemetryCard(item: HeroBannerStatItem) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+    private func statTile(item: HeroBannerStatItem) -> some View {
+        VStack(alignment: .leading, spacing: DesignTokens.Spacing.xxs) {
             HStack {
-                Text(item.label.uppercased()).font(.system(size: 10, weight: .bold)).foregroundStyle(DesignTokens.inkTertiary)
+                Text(item.label)
+                    .font(DesignTokens.Typography.metaMedium)
+                    .foregroundStyle(Color.secondary)
                 Spacer()
-                Image(systemName: item.icon).font(.system(size: 14)).foregroundStyle(DesignTokens.secondary)
+                Image(systemName: item.icon)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color.accentColor)
             }
-            HStack(alignment: .firstTextBaseline) {
-                Text(item.value).font(.system(size: 18, weight: .semibold)).foregroundStyle(DesignTokens.ink)
-                Spacer()
-                Text("Ready").font(.system(size: 10, weight: .semibold)).foregroundStyle(DesignTokens.inkSecondary)
-                    .padding(.horizontal, 6).padding(.vertical, 2).background(DesignTokens.surfaceContainerHigh).clipShape(Capsule())
-            }
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(DesignTokens.surfaceContainerHigh)
-                    Capsule().fill(DesignTokens.primaryContainer).frame(width: geo.size.width * 0.85)
-                }
-            }
-            .frame(height: 4)
-            HStack(spacing: 4) {
-                Circle().fill(DesignTokens.secondary).frame(width: 5, height: 5)
-                Text(item.subtitle).font(.system(size: 11)).foregroundStyle(DesignTokens.inkTertiary).lineLimit(1)
-            }
+            Text(item.value)
+                .font(.system(size: 16, weight: .semibold, design: .monospaced))
+                .monospacedDigit()
+                .foregroundStyle(Color.primary)
+            Text(item.subtitle)
+                .font(DesignTokens.Typography.meta)
+                .foregroundStyle(DesignTokens.inkTertiary)
+                .lineLimit(1)
         }
-        .padding(14).frame(maxWidth: .infinity, alignment: .leading).background(DesignTokens.surfaceContainerLowest)
-        .clipShape(RoundedRectangle(cornerRadius: DesignTokens.CornerRadius.default))
-        .overlay(
-            RoundedRectangle(cornerRadius: DesignTokens.CornerRadius.default)
-                .strokeBorder(DesignTokens.cardBorder, lineWidth: 1)
-        )
-        .shadow(color: Color.black.opacity(0.03), radius: 3, y: 1)
+        .padding(DesignTokens.Spacing.sm)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .nativeCardSurface(cornerRadius: DesignTokens.CornerRadius.cardRadius)
     }
 }

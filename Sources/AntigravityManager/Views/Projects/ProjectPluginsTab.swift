@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 
 public struct ProjectPluginsTab: View {
     @Bindable var state: AppState
@@ -32,14 +33,24 @@ public struct ProjectPluginsTab: View {
 
     private var filteredPlugins: [PluginDefinition] {
         let query = searchText
-        return state.plugins.filter { plugin in
-            query.isEmpty ||
-                plugin.name.localizedCaseInsensitiveContains(query) ||
-                plugin.id.localizedCaseInsensitiveContains(query)
+        let allPlugins = state.plugins
+        if query.isEmpty {
+            return allPlugins
+        }
+        return allPlugins.filter { plugin in
+            plugin.name.localizedCaseInsensitiveContains(query)
+                || plugin.id.localizedCaseInsensitiveContains(query)
+                || plugin.description.localizedCaseInsensitiveContains(query)
         }
     }
 
     public var body: some View {
+        let plugins = filteredPlugins
+        let currentProject = project
+        let globalPluginIds = state.globalPluginIds
+        let enabledProjectPluginIds = currentProject?.enabledPluginIds ?? []
+        let projectName = currentProject?.name ?? "project"
+
         Group {
             if state.plugins.isEmpty {
                 ContentUnavailableView(
@@ -50,100 +61,193 @@ public struct ProjectPluginsTab: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, DesignTokens.Spacing.xl)
             } else {
-                VStack(alignment: .leading, spacing: DesignTokens.Spacing.sm) {
-                    filterBar
-                    Divider()
+                VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
+                    PluginSearchFilterBar(
+                        searchText: $searchText,
+                        matchedCount: plugins.count,
+                        totalCount: state.plugins.count
+                    )
 
-                    if filteredPlugins.isEmpty && !searchText.isEmpty {
+                    if plugins.isEmpty && !searchText.isEmpty {
                         ContentUnavailableView.search(text: searchText)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, DesignTokens.Spacing.xl)
                     } else {
-                        pluginsGridView
+                        LazyVStack(spacing: 2) {
+                            ForEach(plugins) { plugin in
+                                pluginRow(
+                                    for: plugin,
+                                    isGlobal: globalPluginIds.contains(plugin.id),
+                                    isProjectEnabled: enabledProjectPluginIds.contains(plugin.id),
+                                    projectName: projectName
+                                )
+                            }
+                        }
+                        .padding(DesignTokens.Spacing.xxs)
+                        .nativeCardSurface(cornerRadius: DesignTokens.CornerRadius.cardRadius)
                     }
                 }
             }
         }
     }
 
-    private var filterBar: some View {
-        HStack(spacing: DesignTokens.Spacing.sm) {
-            SearchBarView(text: $searchText, placeholder: "Search plugins...")
-                .frame(maxWidth: 320)
-            Spacer()
-            Text("\(filteredPlugins.count) of \(state.plugins.count)")
-                .font(.caption).monospacedDigit().foregroundStyle(DesignTokens.inkSecondary)
-        }
-        .padding(.vertical, DesignTokens.Spacing.xxs)
-    }
+    private func pluginRow(
+        for plugin: PluginDefinition,
+        isGlobal: Bool,
+        isProjectEnabled: Bool,
+        projectName: String
+    ) -> some View {
+        let stats = state.contextUsage.pluginStats(for: plugin.id)
+        let callsHere = stats.calls(inProject: projectId)
+        let footprint = state.contextUsage.pluginFootprint(for: plugin.id)
+        let isActive = isGlobal || isProjectEnabled
+        let isDormant = isActive && callsHere == 0
 
-    private var pluginsGridView: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 280), spacing: DesignTokens.Spacing.md)], spacing: DesignTokens.Spacing.md) {
-            ForEach(filteredPlugins) { plugin in
-                pluginCard(for: plugin)
+        let status: SemanticStatus = isGlobal ? .active : (isProjectEnabled ? .projectLinked : .inactive)
+        let scope: HighDensityScopeBadge = isGlobal ? .global : (isProjectEnabled ? .project() : .vault)
+
+        let bundleTag: String = {
+            var parts: [String] = []
+            if let v = plugin.version, !v.isEmpty {
+                parts.append(v.hasPrefix("v") ? v : "v\(v)")
             }
-        }
-        .padding(.vertical, DesignTokens.Spacing.xs)
-    }
+            if plugin.hasMCP && plugin.hasSkills {
+                parts.append("MCP + Skills")
+            } else if plugin.hasMCP {
+                parts.append("MCP")
+            } else if plugin.hasSkills {
+                parts.append("Skills")
+            }
+            return parts.isEmpty ? "Plugin" : parts.joined(separator: " · ")
+        }()
 
-    private func pluginCard(for plugin: PluginDefinition) -> some View {
-        let isGlobal = state.globalPluginIds.contains(plugin.id)
-        let isProjectEnabled = project?.enabledPluginIds.contains(plugin.id) ?? false
-        let projectName = project?.name ?? "project"
-
-        return ResourceCardView(
-            title: plugin.name,
-            subtitle: plugin.id,
-            summary: "Plugin package at \(plugin.path)",
-            iconName: "puzzlepiece.extension.fill",
-            iconGradient: DesignTokens.Gradients.vault,
-            badges: {
-                if plugin.hasMCP { ResourcePillBadge.mcpBundle }
-                if plugin.hasSkills { ResourcePillBadge.skillsBundle }
-                if isGlobal {
-                    ResourcePillBadge.global
-                        .help("Already enabled globally across all workspaces via Global Core")
+        // Full ADR-0001 parity: Global switches are UNLOCKED with Undo + 1-click Move to Project-only.
+        let toggleBinding = Binding<Bool>(
+            get: {
+                if state.globalPluginIds.contains(plugin.id) {
+                    return true
                 }
-                if isProjectEnabled {
-                    ResourcePillBadge.linkedToProject
-                        .help("Synced in \(projectName)/.agents/plugins/")
-                }
+                return state.projects.first(where: { $0.id == projectId })?.enabledPluginIds.contains(plugin.id) ?? false
             },
-            actions: {
-                HStack(spacing: DesignTokens.Spacing.sm) {
-                    Button {
-                        NSWorkspace.shared.selectFile(plugin.path, inFileViewerRootedAtPath: "")
-                    } label: {
-                        Image(systemName: "arrow.up.forward.app")
+            set: { newValue in
+                if state.globalPluginIds.contains(plugin.id) {
+                    if !newValue {
+                        state.disableGlobalPluginFromProject(id: plugin.id)
                     }
-                    .buttonStyle(.borderless)
-                    .help("Reveal plugin folder in Finder")
-
-                    if isGlobal {
-                        Toggle("", isOn: .constant(true))
-                            .labelsHidden()
-                            .toggleStyle(.switch)
-                            .tint(DesignTokens.primaryContainer)
-                            .disabled(true)
-                            .help("Enabled globally via Global Core (available across all projects). Manage in Global Core.")
-                    } else {
-                        Toggle("", isOn: Binding(
-                            get: { project?.enabledPluginIds.contains(plugin.id) ?? false },
-                            set: { _ in state.toggleProjectPlugin(projectId: projectId, pluginId: plugin.id) }
-                        ))
-                        .labelsHidden()
-                        .toggleStyle(.switch)
-                        .help(isProjectEnabled ? "Remove plugin from \(projectName)/.agents/plugins/" : "Enable plugin in \(projectName)/.agents/plugins/")
-                    }
+                } else {
+                    state.toggleProjectPlugin(projectId: projectId, pluginId: plugin.id)
                 }
             }
         )
-        .contextMenu {
-            Button(role: .destructive) {
-                deletionTarget = .plugin(plugin)
-            } label: {
-                Label("Uninstall from Mac…", systemImage: "trash")
+
+        let toggleHelp: String = isGlobal
+            ? "Enabled globally across all projects. Toggle off to disable in Global Core (with Undo), or click Global badge to move to Project-only."
+            : (isProjectEnabled
+                ? "Disable \(plugin.name) in \(projectName)"
+                : "Enable \(plugin.name) in \(projectName)")
+
+        let demoteAction: (@MainActor () -> Void)? = isGlobal ? { @MainActor in
+            state.demoteGlobalResourceToProjects(kind: .plugin, id: plugin.id, projectIds: [projectId])
+        } : nil
+
+        return HighDensityRow(
+            status: status,
+            title: plugin.name,
+            subtitle: plugin.description.isEmpty ? plugin.id : plugin.description,
+            transportBadge: bundleTag,
+            scope: scope,
+            calls30d: callsHere,
+            isDormant: isDormant,
+            footprintTokens: footprint.claudeStartupTokens > 0 ? footprint.claudeStartupTokens : nil,
+            isOn: toggleBinding,
+            toggleHelp: toggleHelp,
+            onReveal: {
+                NSWorkspace.shared.selectFile(plugin.path, inFileViewerRootedAtPath: "")
+            },
+            onDemoteToProject: demoteAction,
+            extraActions: [
+                .delete {
+                    deletionTarget = .plugin(plugin)
+                }
+            ]
+        )
+    }
+}
+
+private struct PluginSearchFilterBar: View {
+    @Binding var searchText: String
+    let matchedCount: Int
+    let totalCount: Int
+    @FocusState private var isSearchFocused: Bool
+
+    var body: some View {
+        HStack(spacing: DesignTokens.Spacing.xs) {
+            HStack(spacing: DesignTokens.Spacing.xxs) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color.secondary)
+                    .accessibilityHidden(true)
+
+                TextField("Search plugins…", text: $searchText)
+                    .textFieldStyle(.plain)
+                    .font(DesignTokens.Typography.body)
+                    .foregroundStyle(Color.primary)
+                    .focused($isSearchFocused)
+                    .frame(maxWidth: 240)
+                    .accessibilityLabel("Search plugins")
+
+                if !searchText.isEmpty {
+                    Button {
+                        searchText = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Color.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Clear plugin search")
+                    .accessibilityLabel("Clear plugin search")
+                } else {
+                    Button {
+                        isSearchFocused = true
+                    } label: {
+                        Text("⌘F")
+                            .font(DesignTokens.Typography.metaMonospaced)
+                            .foregroundStyle(Color.secondary)
+                            .padding(.horizontal, DesignTokens.Spacing.xxs)
+                            .padding(.vertical, 1)
+                            .background(Color(nsColor: .unemphasizedSelectedContentBackgroundColor))
+                            .clipShape(RoundedRectangle(cornerRadius: DesignTokens.CornerRadius.xs, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Focus plugin search (⌘F)")
+                    .accessibilityLabel("Focus plugin search")
+                }
             }
+            .padding(.horizontal, DesignTokens.Spacing.xs)
+            .padding(.vertical, DesignTokens.Spacing.xxs)
+            .background(Color(nsColor: .textBackgroundColor))
+            .clipShape(RoundedRectangle(cornerRadius: DesignTokens.CornerRadius.pillRadius, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: DesignTokens.CornerRadius.pillRadius, style: .continuous)
+                    .strokeBorder(
+                        isSearchFocused ? Color.accentColor.opacity(0.65) : Color(nsColor: .separatorColor),
+                        lineWidth: isSearchFocused ? DesignTokens.borderStandard : DesignTokens.borderHairline
+                    )
+            )
+
+            Spacer()
+
+            Text("\(matchedCount) of \(totalCount)")
+                .font(DesignTokens.Typography.metaMonospaced)
+                .monospacedDigit()
+                .foregroundStyle(Color.secondary)
+        }
+        .padding(.horizontal, DesignTokens.Spacing.xs)
+        .padding(.vertical, DesignTokens.Spacing.xxs)
+        .nativeCardSurface(cornerRadius: DesignTokens.CornerRadius.cardRadius)
+        .onChange(of: WindowRouter.shared.focusSearchToken) { _, _ in
+            isSearchFocused = true
         }
     }
 }

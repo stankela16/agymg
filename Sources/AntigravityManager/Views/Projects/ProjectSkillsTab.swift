@@ -9,8 +9,6 @@ public struct ProjectSkillsTab: View {
     @State private var searchText: String = ""
     @State private var selectedCategory: String = "All"
 
-    private let categories = ["All", "Swift & Apple", "Video & Remotion", "Multi-Agent & Review", "Web & Frontend", "System & Engine", "Core & Tools"]
-
     public init(
         state: AppState,
         projectId: String,
@@ -40,162 +38,226 @@ public struct ProjectSkillsTab: View {
     }
 
     private var projectLocals: [SkillDefinition] {
-        guard let project = project else { return [] }
+        guard let project else { return [] }
         let vaultIds = Set(state.skills.map(\.id))
         return state.localSkills(for: project).filter { !vaultIds.contains($0.id) }
     }
-    private var filteredLocals: [SkillDefinition] { filterList(projectLocals) }
-    private var filteredVaultSkills: [SkillDefinition] { filterList(state.skills) }
 
-    private var categoryCounts: [String: Int] {
-        var seen = Set<String>()
-        let allSkills = (projectLocals + state.skills).filter { seen.insert($0.id).inserted }
-        var dict: [String: Int] = ["All": allSkills.count]
-        for cat in categories where cat != "All" {
-            dict[cat] = allSkills.filter { $0.category == cat }.count
+    private func deriveCategoriesAndCounts(
+        locals: [SkillDefinition],
+        vaultSkills: [SkillDefinition]
+    ) -> (categories: [String], counts: [String: Int]) {
+        var counts: [String: Int] = [:]
+        var total = 0
+        for skill in locals {
+            counts[skill.category, default: 0] += 1
+            total += 1
         }
-        return dict
+        for skill in vaultSkills {
+            counts[skill.category, default: 0] += 1
+            total += 1
+        }
+        counts["All"] = total
+        let sortedDynamic = counts.keys.filter { $0 != "All" }.sorted()
+        return (["All"] + sortedDynamic, counts)
     }
 
-    private func filterList(_ list: [SkillDefinition]) -> [SkillDefinition] {
-        let category = selectedCategory
-        let query = searchText
+    private func filterList(
+        _ list: [SkillDefinition],
+        category: String,
+        query: String
+    ) -> [SkillDefinition] {
+        if category == "All" && query.isEmpty {
+            return list
+        }
         return list.filter { skill in
             let matchesCategory = category == "All" || skill.category == category
-            let matchesSearch = query.isEmpty ||
-                skill.name.localizedCaseInsensitiveContains(query) ||
-                skill.id.localizedCaseInsensitiveContains(query) ||
-                skill.description.localizedCaseInsensitiveContains(query)
-            return matchesCategory && matchesSearch
+            guard matchesCategory else { return false }
+            if query.isEmpty { return true }
+            return skill.name.localizedCaseInsensitiveContains(query)
+                || skill.id.localizedCaseInsensitiveContains(query)
+                || skill.description.localizedCaseInsensitiveContains(query)
         }
     }
 
     public var body: some View {
-        let locals = filteredLocals
-        let vault = filteredVaultSkills
-        VStack(alignment: .leading, spacing: DesignTokens.Spacing.sm) {
-            filterBar
+        let currentProject = project
+        let allLocals = projectLocals
+        let allVault = state.skills
+        let category = selectedCategory
+        let query = searchText
+        let derived = deriveCategoriesAndCounts(locals: allLocals, vaultSkills: allVault)
+        let locals = filterList(allLocals, category: category, query: query)
+        let vault = filterList(allVault, category: category, query: query)
+        let globalSkillIds = state.globalSkillIds
+        let enabledProjectSkillIds = currentProject?.enabledSkillIds ?? []
+        let projectName = currentProject?.name ?? "project"
+
+        VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
+            FilterChipsView(
+                categories: derived.categories,
+                counts: derived.counts,
+                selectedCategory: $selectedCategory,
+                searchText: $searchText,
+                placeholder: "Filter skills…"
+            )
+
             if locals.isEmpty && vault.isEmpty {
-                emptyView
+                emptyView(query: query)
                     .padding(.vertical, DesignTokens.Spacing.xl)
             } else {
-                cardsGridView(locals: locals, vaultSkills: vault)
+                VStack(alignment: .leading, spacing: DesignTokens.Spacing.sm) {
+                    if !locals.isEmpty {
+                        sectionHeader("Local in Repository", count: locals.count)
+                        LazyVStack(spacing: 2) {
+                            ForEach(locals) { skill in
+                                localSkillRow(for: skill)
+                            }
+                        }
+                        .padding(DesignTokens.Spacing.xxs)
+                        .nativeCardSurface(cornerRadius: DesignTokens.CornerRadius.cardRadius)
+                    }
+
+                    sectionHeader("Master Vault Skills", count: vault.count)
+                    if vault.isEmpty {
+                        Text("No skills available in Master Vault.")
+                            .font(DesignTokens.Typography.meta)
+                            .foregroundStyle(Color.secondary)
+                            .padding(.vertical, DesignTokens.Spacing.sm)
+                            .padding(.horizontal, DesignTokens.Spacing.xs)
+                    } else {
+                        LazyVStack(spacing: 2) {
+                            ForEach(vault) { skill in
+                                vaultSkillRow(
+                                    for: skill,
+                                    isGlobal: globalSkillIds.contains(skill.id),
+                                    isProjectEnabled: enabledProjectSkillIds.contains(skill.id),
+                                    projectName: projectName
+                                )
+                            }
+                        }
+                        .padding(DesignTokens.Spacing.xxs)
+                        .nativeCardSurface(cornerRadius: DesignTokens.CornerRadius.cardRadius)
+                    }
+                }
+                .padding(.vertical, DesignTokens.Spacing.xxs)
             }
         }
     }
 
-    private var filterBar: some View {
-        FilterChipsView(
-            categories: categories,
-            counts: categoryCounts,
-            selectedCategory: $selectedCategory,
-            searchText: $searchText,
-            placeholder: "Filter skills..."
-        )
-        .padding(.vertical, DesignTokens.Spacing.xxs)
-    }
-
-    private var emptyView: some View {
+    private func emptyView(query: String) -> some View {
         Group {
-            if !searchText.isEmpty {
-                ContentUnavailableView.search(text: searchText)
+            if !query.isEmpty {
+                ContentUnavailableView.search(text: query)
             } else {
-                ContentUnavailableView("No Skills", systemImage: "sparkles", description: Text("No local or Master Vault skills found."))
+                ContentUnavailableView(
+                    "No Skills",
+                    systemImage: "sparkles",
+                    description: Text("No local or Master Vault skills found.")
+                )
             }
         }
         .frame(maxWidth: .infinity)
     }
 
-    private func cardsGridView(locals: [SkillDefinition], vaultSkills: [SkillDefinition]) -> some View {
-        VStack(alignment: .leading, spacing: DesignTokens.Spacing.md) {
-            if !locals.isEmpty {
-                sectionHeader("Local in Repository (\(locals.count))")
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 280), spacing: DesignTokens.Spacing.md)], spacing: DesignTokens.Spacing.md) {
-                    ForEach(locals) { localCard(for: $0) }
-                }
-            }
-
-            sectionHeader("Master Vault Catalog (\(vaultSkills.count))")
-            if vaultSkills.isEmpty {
-                Text("No skills available in Master Vault.")
-                    .font(.caption)
-                    .foregroundStyle(DesignTokens.inkSecondary)
-            } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 280), spacing: DesignTokens.Spacing.md)], spacing: DesignTokens.Spacing.md) {
-                    ForEach(vaultSkills) { vaultCard(for: $0) }
-                }
-            }
+    private func sectionHeader(_ title: String, count: Int) -> some View {
+        HStack(spacing: DesignTokens.Spacing.xs) {
+            Text(title)
+                .font(DesignTokens.Typography.sectionHeader)
+                .foregroundStyle(Color.secondary)
+            Text("\(count)")
+                .font(DesignTokens.Typography.metaMonospaced)
+                .monospacedDigit()
+                .foregroundStyle(Color.secondary)
+            Spacer()
         }
-        .padding(.vertical, DesignTokens.Spacing.xs)
+        .padding(.horizontal, DesignTokens.Spacing.xs)
+        .padding(.top, DesignTokens.Spacing.xxs)
     }
 
-    private func sectionHeader(_ text: String) -> some View {
-        Text(text)
-            .font(.subheadline.bold())
-            .foregroundStyle(DesignTokens.ink)
-            .padding(.top, DesignTokens.Spacing.xs)
-    }
-
-    private func localCard(for skill: SkillDefinition) -> some View {
-        ResourceCardView(
+    private func localSkillRow(for skill: SkillDefinition) -> some View {
+        HighDensityRow(
+            status: .projectLinked,
             title: skill.name,
-            subtitle: skill.path,
-            summary: skill.description,
-            iconName: DesignTokens.Gradients.iconForCategory(skill.category),
-            badges: {
-                ResourcePillBadge(title: "LOCAL", color: DesignTokens.primary, backgroundColor: DesignTokens.storeBlueTint)
+            subtitle: skill.description.isEmpty ? skill.path : skill.description,
+            transportBadge: skill.category,
+            scope: .repoSkill,
+            onEdit: {
+                editingSkill = skill
             },
-            actions: {
-                HStack(spacing: DesignTokens.Spacing.xs) {
-                    Button { editingSkill = skill } label: { Label("Edit", systemImage: "pencil.line") }
-                        .buttonStyle(.bordered).controlSize(.small).help("View and edit SKILL.md")
-                    Button { NSWorkspace.shared.selectFile(skill.path, inFileViewerRootedAtPath: "") } label: { Image(systemName: "arrow.up.forward.app") }
-                        .buttonStyle(.borderless).help("Reveal in Finder")
-                }
+            onReveal: {
+                NSWorkspace.shared.selectFile(skill.path, inFileViewerRootedAtPath: "")
             }
         )
     }
 
-    private func vaultCard(for skill: SkillDefinition) -> some View {
-        let isGlobal = state.globalSkillIds.contains(skill.id)
-        let isProjectEnabled = project?.enabledSkillIds.contains(skill.id) ?? false
+    private func vaultSkillRow(
+        for skill: SkillDefinition,
+        isGlobal: Bool,
+        isProjectEnabled: Bool,
+        projectName: String
+    ) -> some View {
+        let stats = state.contextUsage.skillStats(for: skill.id)
+        let callsHere = stats.calls(inProject: projectId)
+        let footprint = state.contextUsage.skillFootprint(for: skill.id)
+        let isActive = isGlobal || isProjectEnabled
+        let isDormant = isActive && callsHere == 0
 
-        return ResourceCardView(
-            title: skill.name,
-            subtitle: skill.id,
-            summary: skill.description,
-            iconName: DesignTokens.Gradients.iconForCategory(skill.category),
-            badges: {
-                if isGlobal {
-                    ResourcePillBadge.global
-                        .help("Already enabled globally across all workspaces via Global Core")
+        let status: SemanticStatus = isGlobal ? .active : (isProjectEnabled ? .projectLinked : .inactive)
+        let scope: HighDensityScopeBadge = isGlobal ? .global : (isProjectEnabled ? .project() : .vault)
+
+        // Full ADR-0001 parity: Global switches are UNLOCKED with Undo + 1-click Move to Project-only.
+        let toggleBinding = Binding<Bool>(
+            get: {
+                if state.globalSkillIds.contains(skill.id) {
+                    return true
                 }
-                if isProjectEnabled {
-                    ResourcePillBadge.linkedToProject
-                        .help("Synced for this project into .agents/skills/ and .claude/skills/")
-                }
+                return state.projects.first(where: { $0.id == projectId })?.enabledSkillIds.contains(skill.id) ?? false
             },
-            actions: {
-                HStack(spacing: DesignTokens.Spacing.sm) {
-                    Button { editingSkill = skill } label: { Image(systemName: "pencil.line") }
-                        .buttonStyle(.borderless).help("View and edit SKILL.md")
-                    if isGlobal {
-                        Toggle("", isOn: .constant(true))
-                            .labelsHidden().toggleStyle(.switch)
-                            .tint(DesignTokens.primaryContainer)
-                            .disabled(true)
-                            .help("Enabled globally via Global Core (available across all projects). Manage in Global Core.")
-                    } else {
-                        Toggle("", isOn: Binding(
-                            get: { project?.enabledSkillIds.contains(skill.id) ?? false },
-                            set: { _ in state.toggleProjectSkill(projectId: projectId, skillId: skill.id) }
-                        ))
-                        .labelsHidden().toggleStyle(.switch)
-                        .tint(DesignTokens.primaryContainer)
-                        .help(isProjectEnabled ? "Unlink skill from project" : "Link skill to project")
+            set: { newValue in
+                if state.globalSkillIds.contains(skill.id) {
+                    if !newValue {
+                        state.disableGlobalSkillFromProject(id: skill.id)
                     }
+                } else {
+                    state.toggleProjectSkill(projectId: projectId, skillId: skill.id)
                 }
             }
+        )
+
+        let toggleHelp: String = isGlobal
+            ? "Enabled globally across all projects. Toggle off to disable in Global Core (with Undo), or click Global badge to move to Project-only."
+            : (isProjectEnabled
+                ? "Unlink \(skill.name) from \(projectName)"
+                : "Enable \(skill.name) in \(projectName)")
+
+        let demoteAction: (@MainActor () -> Void)? = isGlobal ? { @MainActor in
+            state.demoteGlobalResourceToProjects(kind: .skill, id: skill.id, projectIds: [projectId])
+        } : nil
+
+        return HighDensityRow(
+            status: status,
+            title: skill.name,
+            subtitle: skill.description.isEmpty ? skill.id : skill.description,
+            transportBadge: skill.category,
+            scope: scope,
+            calls30d: callsHere,
+            isDormant: isDormant,
+            footprintTokens: footprint.antigravityStartupTokens > 0 ? footprint.antigravityStartupTokens : nil,
+            isOn: toggleBinding,
+            toggleHelp: toggleHelp,
+            onEdit: {
+                editingSkill = skill
+            },
+            onReveal: {
+                NSWorkspace.shared.selectFile(skill.path, inFileViewerRootedAtPath: "")
+            },
+            onDemoteToProject: demoteAction,
+            extraActions: [
+                .delete {
+                    deletionTarget = .skill(skill)
+                }
+            ]
         )
     }
 }

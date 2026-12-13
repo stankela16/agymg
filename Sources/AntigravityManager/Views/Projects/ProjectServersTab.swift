@@ -1,30 +1,36 @@
 import SwiftUI
+import AppKit
 
 public struct ProjectServersTab: View {
     @Bindable var state: AppState
     let projectId: String
     @Binding var deletionTarget: DeletionTarget?
+    @Binding var editingServer: MCPServerDefinition?
     @State private var searchText: String = ""
     @State private var selectedCategory: String = "All"
 
     public init(
         state: AppState,
         projectId: String,
-        deletionTarget: Binding<DeletionTarget?>
+        deletionTarget: Binding<DeletionTarget?>,
+        editingServer: Binding<MCPServerDefinition?> = .constant(nil)
     ) {
         self.state = state
         self.projectId = projectId
         self._deletionTarget = deletionTarget
+        self._editingServer = editingServer
     }
 
     public init(
         state: AppState,
         project: ProjectProfile,
-        deletionTarget: Binding<DeletionTarget?>
+        deletionTarget: Binding<DeletionTarget?>,
+        editingServer: Binding<MCPServerDefinition?> = .constant(nil)
     ) {
         self.state = state
         self.projectId = project.id
         self._deletionTarget = deletionTarget
+        self._editingServer = editingServer
     }
 
     private var project: ProjectProfile? {
@@ -32,15 +38,18 @@ public struct ProjectServersTab: View {
     }
 
     private var serverCategories: [String] {
-        var cats = Set(state.servers.map { $0.category })
-        cats.insert("All")
+        var cats = Set<String>()
+        for server in state.servers {
+            cats.insert(server.category)
+        }
         return ["All"] + cats.filter { $0 != "All" }.sorted()
     }
 
     private var categoryCounts: [String: Int] {
-        var dict: [String: Int] = ["All": state.servers.count]
-        for cat in serverCategories where cat != "All" {
-            dict[cat] = state.servers.filter { $0.category == cat }.count
+        let allServers = state.servers
+        var dict: [String: Int] = ["All": allServers.count]
+        for server in allServers {
+            dict[server.category, default: 0] += 1
         }
         return dict
     }
@@ -48,118 +57,161 @@ public struct ProjectServersTab: View {
     private var filteredServers: [MCPServerDefinition] {
         let category = selectedCategory
         let query = searchText
-        return state.servers.filter { server in
+        let allServers = state.servers
+        if category == "All" && query.isEmpty {
+            return allServers
+        }
+        return allServers.filter { server in
             let matchesCategory = category == "All" || server.category == category
-            let matchesSearch = query.isEmpty ||
-                server.name.localizedCaseInsensitiveContains(query) ||
-                server.id.localizedCaseInsensitiveContains(query) ||
-                server.summary.localizedCaseInsensitiveContains(query)
-            return matchesCategory && matchesSearch
+            guard matchesCategory else { return false }
+            if query.isEmpty { return true }
+            return server.name.localizedCaseInsensitiveContains(query)
+                || server.id.localizedCaseInsensitiveContains(query)
+                || server.summary.localizedCaseInsensitiveContains(query)
         }
     }
 
     public var body: some View {
+        let servers = filteredServers
+        let currentProject = project
+        let enabledProjectIds = currentProject?.enabledMCPServerIds ?? []
+        let globalIds = state.globalServerIds
+        let projectName = currentProject?.name ?? "project"
+
         Group {
             if state.servers.isEmpty {
                 ContentUnavailableView(
                     "No MCP Servers",
-                    systemImage: "point.3.filled.connected.trianglepath",
-                    description: Text("Master Vault contains no installed MCP servers.")
+                    systemImage: "server.rack",
+                    description: Text("Import an MCP server with ⌘I to enable it in \(projectName).")
                 )
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, DesignTokens.Spacing.xl)
             } else {
-                VStack(alignment: .leading, spacing: DesignTokens.Spacing.sm) {
-                    filterBar
+                VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
+                    FilterChipsView(
+                        categories: serverCategories,
+                        counts: categoryCounts,
+                        selectedCategory: $selectedCategory,
+                        searchText: $searchText,
+                        placeholder: "Filter MCP servers…"
+                    )
 
-                    if filteredServers.isEmpty && !searchText.isEmpty {
+                    if servers.isEmpty && !searchText.isEmpty {
                         ContentUnavailableView.search(text: searchText)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, DesignTokens.Spacing.xl)
+                    } else if servers.isEmpty {
+                        ContentUnavailableView(
+                            "No Matching MCP Servers",
+                            systemImage: "line.3.horizontal.decrease.circle",
+                            description: Text("No servers match the selected category.")
+                        )
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, DesignTokens.Spacing.xl)
                     } else {
-                        serversGridView
+                        LazyVStack(spacing: 2) {
+                            ForEach(servers) { server in
+                                serverRow(
+                                    for: server,
+                                    isGlobal: globalIds.contains(server.id),
+                                    isProjectEnabled: enabledProjectIds.contains(server.id),
+                                    projectName: projectName
+                                )
+                            }
+                        }
+                        .padding(DesignTokens.Spacing.xxs)
+                        .nativeCardSurface(cornerRadius: DesignTokens.CornerRadius.cardRadius)
                     }
                 }
             }
         }
     }
 
-    private var filterBar: some View {
-        FilterChipsView(
-            categories: serverCategories,
-            counts: categoryCounts,
-            selectedCategory: $selectedCategory,
-            searchText: $searchText,
-            placeholder: "Filter resources..."
-        )
-        .padding(.vertical, DesignTokens.Spacing.xxs)
-    }
-
-    private var serversGridView: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: DesignTokens.Spacing.md)], spacing: DesignTokens.Spacing.md) {
-            ForEach(filteredServers) { server in
-                serverCard(for: server)
-            }
-        }
-        .padding(.vertical, DesignTokens.Spacing.xs)
-    }
-
-    private func serverCard(for server: MCPServerDefinition) -> some View {
-        let isGlobal = state.globalServerIds.contains(server.id)
-        let isProjectEnabled = project?.enabledMCPServerIds.contains(server.id) ?? false
-        let projectName = project?.name ?? "project"
+    private func serverRow(
+        for server: MCPServerDefinition,
+        isGlobal: Bool,
+        isProjectEnabled: Bool,
+        projectName: String
+    ) -> some View {
         let health = state.mcpHealthByServerId[server.id]
-        let diagnosticSummary: String? = (health?.state == .error || health?.state == .warning)
-            ? health.map { "\($0.summary) — \($0.detail)" }
-            : nil
+        let stats = state.contextUsage.mcpStats(for: server.id)
+        let callsHere = stats.calls(inProject: projectId)
+        let footprint = state.contextUsage.mcpFootprint(for: server.id)
+        let isActive = isGlobal || isProjectEnabled
+        let isDormant = isActive && callsHere == 0
 
-        return ResourceCardView(
+        let status: SemanticStatus = {
+            if health?.state == .error { return .error }
+            if isGlobal { return .active }
+            if isProjectEnabled { return .projectLinked }
+            return .inactive
+        }()
+
+        let scope: HighDensityScopeBadge = isGlobal
+            ? .global
+            : (isProjectEnabled ? .project() : .vault)
+
+        let transportShort: String = {
+            if let explicit = server.config["type"]?.stringValue?.lowercased(), explicit == "sse" {
+                return "SSE"
+            }
+            return server.isRemote ? "HTTP" : "stdio"
+        }()
+
+        // Full ADR-0001 parity: Global switches are UNLOCKED and trigger instant Undo feedback + 1-click Move to Project-only.
+        let toggleBinding = Binding<Bool>(
+            get: {
+                if state.globalServerIds.contains(server.id) {
+                    return true
+                }
+                return state.projects.first(where: { $0.id == projectId })?.enabledMCPServerIds.contains(server.id) ?? false
+            },
+            set: { newValue in
+                if state.globalServerIds.contains(server.id) {
+                    if !newValue {
+                        state.disableGlobalServerFromProject(id: server.id)
+                    }
+                } else {
+                    state.toggleProjectServer(projectId: projectId, serverId: server.id)
+                }
+            }
+        )
+
+        let toggleHelp: String = isGlobal
+            ? "Enabled globally across all projects. Toggle off to disable in Global Core (with Undo), or click Global badge to move to Project-only."
+            : (isProjectEnabled
+                ? "Disable \(server.name) in \(projectName)"
+                : "Enable \(server.name) exclusively in \(projectName)")
+
+        let demoteAction: (@MainActor () -> Void)? = isGlobal ? { @MainActor in
+            state.demoteGlobalResourceToProjects(kind: .mcp, id: server.id, projectIds: [projectId])
+        } : nil
+
+        return HighDensityRow(
+            status: status,
             title: server.name,
             subtitle: server.displayEndpoint,
-            summary: diagnosticSummary,
-            iconName: DesignTokens.Gradients.iconForCategory(server.category),
-            iconGradient: DesignTokens.Gradients.forCategory(server.category),
-            badges: {
-                if isGlobal {
-                    ResourcePillBadge.global
-                        .help("Already enabled globally across all workspaces via Global Core")
-                }
-                if isProjectEnabled {
-                    ResourcePillBadge.projectPlugin
-                        .help("Isolated for this project inside .agents/plugins/")
-                }
-                if let health = state.mcpHealthByServerId[server.id],
-                   health.state == .error || health.state == .warning {
-                    ResourcePillBadge.health(health)
-                        .help("\(health.summary): \(health.detail)")
-                }
+            transportBadge: transportShort,
+            scope: scope,
+            calls30d: callsHere,
+            isDormant: isDormant,
+            footprintTokens: footprint.claudeStartupTokens > 0 ? footprint.claudeStartupTokens : nil,
+            warning: HighDensityRowWarning.from(health),
+            isOn: toggleBinding,
+            toggleHelp: toggleHelp,
+            onEdit: {
+                editingServer = server
             },
-            actions: {
-                if isGlobal {
-                    Toggle("", isOn: .constant(true))
-                        .labelsHidden()
-                        .toggleStyle(.switch)
-                        .tint(DesignTokens.primaryContainer)
-                        .disabled(true)
-                        .help("Enabled globally via Global Core (available across all projects). Manage in Global Core.")
-                } else {
-                    Toggle("", isOn: Binding(
-                        get: { project?.enabledMCPServerIds.contains(server.id) ?? false },
-                        set: { _ in state.toggleProjectServer(projectId: projectId, serverId: server.id) }
-                    ))
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .tint(DesignTokens.primaryContainer)
-                    .help(isProjectEnabled ? "Disable MCP server for this project" : "Enable MCP server for \(projectName)")
+            onReveal: {
+                NSWorkspace.shared.selectFile(PathConstants.vaultMCPFile.path, inFileViewerRootedAtPath: "")
+            },
+            onDemoteToProject: demoteAction,
+            extraActions: [
+                .delete {
+                    deletionTarget = .server(server)
                 }
-            }
+            ]
         )
-        .contextMenu {
-            Button(role: .destructive) {
-                deletionTarget = .server(server)
-            } label: {
-                Label("Uninstall from Mac…", systemImage: "trash")
-            }
-        }
     }
 }

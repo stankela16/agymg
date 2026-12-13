@@ -7,12 +7,14 @@ public struct FilterChipsView: View {
     @Binding public var searchText: String
     public var placeholder: String
 
+    @FocusState private var isSearchFocused: Bool
+
     public init(
         categories: [String],
         counts: [String: Int] = [:],
         selectedCategory: Binding<String>,
         searchText: Binding<String> = .constant(""),
-        placeholder: String = "Filter resources..."
+        placeholder: String = "Filter resources…"
     ) {
         self.categories = categories
         self.counts = counts
@@ -22,9 +24,9 @@ public struct FilterChipsView: View {
     }
 
     public var body: some View {
-        HStack(spacing: DesignTokens.Spacing.sm) {
+        HStack(spacing: DesignTokens.Spacing.xs) {
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 4) {
+                HStack(spacing: DesignTokens.Spacing.xxs) {
                     ForEach(categories, id: \.self) { cat in
                         ChipButton(
                             name: cat,
@@ -37,55 +39,74 @@ public struct FilterChipsView: View {
                         }
                     }
                 }
-                .padding(.horizontal, 2)
             }
 
-            Spacer(minLength: 4)
+            Spacer(minLength: DesignTokens.Spacing.xxs)
 
             searchBox
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
-        .background(DesignTokens.surfaceContainerLowest)
-        .clipShape(Capsule())
-        .overlay(Capsule().strokeBorder(DesignTokens.cardBorder, lineWidth: 1))
-        .shadow(color: Color.black.opacity(0.03), radius: 3, y: 1)
+        .padding(.horizontal, DesignTokens.Spacing.xs)
+        .padding(.vertical, DesignTokens.Spacing.xxs)
+        .nativeCardSurface(cornerRadius: DesignTokens.CornerRadius.cardRadius)
+        .onChange(of: WindowRouter.shared.focusSearchToken) { _, _ in
+            isSearchFocused = true
+        }
     }
 
     private var searchBox: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: DesignTokens.Spacing.xxs) {
             Image(systemName: "magnifyingglass")
-                .font(.system(size: 13))
-                .foregroundStyle(DesignTokens.inkTertiary)
+                .font(.system(size: 12))
+                .foregroundStyle(Color.secondary)
+                .accessibilityHidden(true)
 
             TextField(placeholder, text: $searchText)
                 .textFieldStyle(.plain)
-                .font(.system(size: 13))
-                .foregroundStyle(DesignTokens.ink)
-                .frame(width: 140)
+                .font(DesignTokens.Typography.body)
+                .foregroundStyle(Color.primary)
+                .frame(width: 156)
+                .focused($isSearchFocused)
+                .accessibilityLabel(placeholder)
 
             if !searchText.isEmpty {
-                Button { searchText = "" } label: {
+                Button {
+                    searchText = ""
+                } label: {
                     Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 11))
-                        .foregroundStyle(DesignTokens.inkTertiary)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.secondary)
                 }
                 .buttonStyle(.plain)
+                .help("Clear filter")
+                .accessibilityLabel("Clear filter")
             } else {
-                Text("⌘F")
-                    .font(.system(size: 9.5, weight: .bold))
-                    .foregroundStyle(DesignTokens.inkSecondary)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1.5)
-                    .background(DesignTokens.surfaceContainerHigh)
-                    .clipShape(Capsule())
+                Button {
+                    isSearchFocused = true
+                } label: {
+                    Text("⌘F")
+                        .font(DesignTokens.Typography.metaMonospaced)
+                        .foregroundStyle(Color.secondary)
+                        .padding(.horizontal, DesignTokens.Spacing.xxs)
+                        .padding(.vertical, 1)
+                        .background(Color(nsColor: .unemphasizedSelectedContentBackgroundColor))
+                        .clipShape(RoundedRectangle(cornerRadius: DesignTokens.CornerRadius.xs, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .help("Focus search field (⌘F)")
+                .accessibilityLabel("Focus search field")
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
-        .background(DesignTokens.surfaceContainerLow)
-        .clipShape(Capsule())
-        .overlay(Capsule().strokeBorder(DesignTokens.divider, lineWidth: 1))
+        .padding(.horizontal, DesignTokens.Spacing.xs)
+        .padding(.vertical, DesignTokens.Spacing.xxs)
+        .background(Color(nsColor: .textBackgroundColor))
+        .clipShape(RoundedRectangle(cornerRadius: DesignTokens.CornerRadius.pillRadius, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: DesignTokens.CornerRadius.pillRadius, style: .continuous)
+                .strokeBorder(
+                    isSearchFocused ? Color.accentColor.opacity(0.65) : Color(nsColor: .separatorColor),
+                    lineWidth: isSearchFocused ? DesignTokens.borderStandard : DesignTokens.borderHairline
+                )
+        )
     }
 }
 
@@ -99,30 +120,32 @@ private struct ChipButton: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 5) {
+            HStack(spacing: DesignTokens.Spacing.xxs) {
                 Text(name)
-                    .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
-                    .foregroundStyle(isSelected ? Color.white : (isHovered ? DesignTokens.ink : DesignTokens.inkSecondary))
+                    .font(DesignTokens.Typography.rowTitleCompact)
+                    .foregroundStyle(isSelected ? Color.white : (isHovered ? Color.primary : Color.secondary))
 
                 if let count {
                     Text("\(count)")
-                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(isSelected ? DesignTokens.primaryContainer : DesignTokens.inkTertiary)
-                        .padding(.horizontal, 5)
+                        .font(DesignTokens.Typography.metaMonospaced)
+                        .monospacedDigit()
+                        .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                        .padding(.horizontal, DesignTokens.Spacing.xxs)
                         .padding(.vertical, 1)
-                        .background(isSelected ? Color.white : DesignTokens.surfaceContainerHigh)
+                        .background(isSelected ? Color.white : Color(nsColor: .unemphasizedSelectedContentBackgroundColor))
                         .clipShape(Capsule())
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
+            .padding(.horizontal, DesignTokens.Spacing.xs)
+            .padding(.vertical, DesignTokens.Spacing.xxs)
             .background(
-                Capsule()
-                    .fill(isSelected ? DesignTokens.primaryContainer : (isHovered ? DesignTokens.surfaceContainerLow : Color.clear))
+                RoundedRectangle(cornerRadius: DesignTokens.CornerRadius.pillRadius, style: .continuous)
+                    .fill(isSelected ? Color.accentColor : (isHovered ? DesignTokens.Colors.hoverBackground : Color.clear))
             )
         }
         .buttonStyle(.plain)
         .onHover { isHovered = $0 }
-        .help("Filter by: \(name)")
+        .help("Filter by \(name)")
+        .accessibilityLabel("Filter by \(name)\(count.map { ", \($0) items" } ?? "")")
     }
 }

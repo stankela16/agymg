@@ -1,226 +1,371 @@
 import SwiftUI
+import AppKit
 
+/// Clean Inspector panel for Library views.
+/// Displays details for the currently inspected MCP server, Skill, or Plugin alongside live Vault diagnostics.
 public struct MasterVaultInspectorView: View {
     @Bindable var state: AppState
+    public let inspectedResource: InspectedLibraryResource?
+    public let onEditServer: ((MCPServerDefinition) -> Void)?
+    public let onEditSkill: ((SkillDefinition) -> Void)?
 
-    public init(state: AppState) {
+    public init(
+        state: AppState,
+        inspectedResource: InspectedLibraryResource? = nil,
+        onEditServer: ((MCPServerDefinition) -> Void)? = nil,
+        onEditSkill: ((SkillDefinition) -> Void)? = nil
+    ) {
         self.state = state
+        self.inspectedResource = inspectedResource
+        self.onEditServer = onEditServer
+        self.onEditSkill = onEditSkill
     }
 
     public var body: some View {
-        VStack(spacing: 12) {
-            projectsIsolationCard
-            engineHealthCard
-            menubarCompanionCard
-            auditLogCard
+        VStack(alignment: .leading, spacing: DesignTokens.Spacing.sm) {
+            if let inspectedResource {
+                selectedResourceSection(inspectedResource)
+            }
+            vaultDiagnosticsCard
+            vaultOverviewCard
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private var projectsIsolationCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                HStack(spacing: 6) {
-                    Image(systemName: "shield.checkered")
-                        .font(.system(size: 12))
-                        .foregroundStyle(DesignTokens.secondary)
-                    Text("Projects Isolation")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(DesignTokens.ink)
-                }
+    // MARK: - Selected Resource Inspection
+
+    @ViewBuilder
+    private func selectedResourceSection(_ resource: InspectedLibraryResource) -> some View {
+        switch resource {
+        case .server(let serverId):
+            if let server = state.servers.first(where: { $0.id == serverId }) {
+                serverInspectorCard(server)
+            }
+        case .skill(let skillId):
+            if let skill = state.skills.first(where: { $0.id == skillId })
+                ?? state.builtinSkills.first(where: { $0.id == skillId }) {
+                skillInspectorCard(skill)
+            }
+        case .plugin(let pluginId):
+            if let plugin = state.plugins.first(where: { $0.id == pluginId }) {
+                pluginInspectorCard(plugin)
+            }
+        }
+    }
+
+    private func serverInspectorCard(_ server: MCPServerDefinition) -> some View {
+        let isGlobal = state.globalServerIds.contains(server.id)
+        let scopedProjects = state.projects.filter { $0.enabledMCPServerIds.contains(server.id) }
+        let health = state.mcpHealthByServerId[server.id]
+        let stats = state.contextUsage.mcpStats(for: server.id)
+        let footprint = state.contextUsage.mcpFootprint(for: server.id)
+        let envKeys = server.config["env"]?.objectValue?.keys.sorted() ?? []
+        let headerKeys = server.config["headers"]?.objectValue?.keys.sorted() ?? []
+
+        return VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
+            HStack(spacing: DesignTokens.Spacing.xs) {
+                Image(systemName: "server.rack")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+                Text(server.name)
+                    .font(DesignTokens.Typography.sectionTitle)
+                    .foregroundStyle(Color.primary)
+                    .lineLimit(1)
                 Spacer()
-                Text("\(state.projects.count) Active")
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(DesignTokens.inkSecondary)
+                if let onEditServer {
+                    Button {
+                        onEditServer(server)
+                    } label: {
+                        Image(systemName: "pencil")
+                            .font(.system(size: 12))
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Edit MCP server configuration")
+                    .accessibilityLabel("Edit \(server.name)")
+                }
             }
 
-            VStack(spacing: 6) {
-                ForEach(state.projects.prefix(3)) { project in
-                    HStack(spacing: 6) {
-                        Circle().fill(DesignTokens.secondary).frame(width: 5, height: 5)
-                        Text(project.name).font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(DesignTokens.ink)
+            keyValueRow("ID", value: server.id, monospaced: true)
+            keyValueRow("Transport", value: server.transportLabel)
+            keyValueRow("Category", value: server.category)
+            keyValueRow("Endpoint", value: server.displayEndpoint, monospaced: true)
+            keyValueRow("Scope", value: isGlobal ? "Global Core" : (scopedProjects.isEmpty ? "Vault Only" : "\(scopedProjects.count) projects"))
+            keyValueRow("30d Calls", value: "\(stats.totalCalls30d)x", monospaced: true)
+            if footprint.claudeStartupTokens > 0 {
+                keyValueRow(
+                    "Est. Tokens",
+                    value: "~\(ResourceFootprint.formatTokens(footprint.claudeStartupTokens)) (\(footprint.toolCount) tools)",
+                    monospaced: true
+                )
+            }
+
+            if !envKeys.isEmpty {
+                keyValueRow("Env Keys", value: envKeys.joined(separator: ", "), monospaced: true)
+            }
+            if !headerKeys.isEmpty {
+                keyValueRow("Headers", value: headerKeys.joined(separator: ", "), monospaced: true)
+            }
+
+            if let health, health.state == .error || health.state == .warning {
+                HStack(alignment: .top, spacing: DesignTokens.Spacing.xxs) {
+                    Image(systemName: health.state == .error ? "xmark.octagon.fill" : "exclamationmark.triangle.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(health.state == .error ? DesignTokens.Colors.statusError : DesignTokens.Colors.statusWarning)
+                    Text("\(health.summary): \(health.detail)")
+                        .font(DesignTokens.Typography.meta)
+                        .foregroundStyle(Color.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(DesignTokens.Spacing.xs)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(health.state == .error ? DesignTokens.Colors.statusErrorBg : DesignTokens.Colors.statusWarningBg)
+                .clipShape(RoundedRectangle(cornerRadius: DesignTokens.CornerRadius.pillRadius, style: .continuous))
+            }
+
+            if !scopedProjects.isEmpty {
+                Divider()
+                Text("Enabled Workspaces")
+                    .font(DesignTokens.Typography.metaMedium)
+                    .foregroundStyle(Color.secondary)
+                ForEach(scopedProjects) { project in
+                    HStack(spacing: DesignTokens.Spacing.xxs) {
+                        Circle().fill(Color.accentColor).frame(width: 6, height: 6)
+                        Text(project.name)
+                            .font(DesignTokens.Typography.meta)
+                            .foregroundStyle(Color.primary)
                             .lineLimit(1)
-                        Spacer()
-                        Text("\(project.enabledMCPServerIds.count) MCPs")
-                            .font(.system(size: 9, design: .monospaced))
-                            .foregroundStyle(DesignTokens.inkTertiary)
                     }
                 }
             }
-
-            HStack(spacing: 4) {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 10))
-                    .foregroundStyle(DesignTokens.secondary)
-                Text("Symlink guards block cross-contamination")
-                    .font(.system(size: 9.5))
-                    .foregroundStyle(DesignTokens.inkTertiary)
-            }
-            .padding(.top, 2)
         }
-        .padding(12)
-        .background(DesignTokens.surfaceContainerLowest)
-        .clipShape(RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(DesignTokens.cardBorder, lineWidth: 1))
+        .padding(DesignTokens.Spacing.sm)
+        .nativeCardSurface(cornerRadius: DesignTokens.CornerRadius.cardRadius)
     }
 
-    private var engineHealthCard: some View {
+    private func skillInspectorCard(_ skill: SkillDefinition) -> some View {
+        let isGlobal = state.globalSkillIds.contains(skill.id)
+        let scopedProjects = state.projects.filter { $0.enabledSkillIds.contains(skill.id) }
+        let stats = state.contextUsage.skillStats(for: skill.id)
+        let footprint = state.contextUsage.skillFootprint(for: skill.id)
+
+        return VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
+            HStack(spacing: DesignTokens.Spacing.xs) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+                Text(skill.name)
+                    .font(DesignTokens.Typography.sectionTitle)
+                    .foregroundStyle(Color.primary)
+                    .lineLimit(1)
+                Spacer()
+                if let onEditSkill {
+                    Button {
+                        onEditSkill(skill)
+                    } label: {
+                        Image(systemName: "pencil")
+                            .font(.system(size: 12))
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Edit SKILL.md")
+                    .accessibilityLabel("Edit \(skill.name)")
+                }
+            }
+
+            if !skill.description.isEmpty {
+                Text(skill.description)
+                    .font(DesignTokens.Typography.meta)
+                    .foregroundStyle(Color.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            keyValueRow("ID", value: skill.id, monospaced: true)
+            keyValueRow("Category", value: skill.category)
+            keyValueRow("Scope", value: isGlobal ? "Global Core" : (scopedProjects.isEmpty ? "Vault Only" : "\(scopedProjects.count) projects"))
+            keyValueRow("30d Calls", value: "\(stats.totalCalls30d)x", monospaced: true)
+            if footprint.antigravityStartupTokens > 0 {
+                keyValueRow("Startup Cost", value: "~\(ResourceFootprint.formatTokens(footprint.antigravityStartupTokens)) tok", monospaced: true)
+            }
+
+            Button {
+                NSWorkspace.shared.selectFile(skill.path, inFileViewerRootedAtPath: "")
+            } label: {
+                Label("Reveal Skill Folder", systemImage: "folder")
+                    .font(DesignTokens.Typography.metaMedium)
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .help("Reveal \(skill.id) folder in Finder")
+        }
+        .padding(DesignTokens.Spacing.sm)
+        .nativeCardSurface(cornerRadius: DesignTokens.CornerRadius.cardRadius)
+    }
+
+    private func pluginInspectorCard(_ plugin: PluginDefinition) -> some View {
+        let isGlobal = state.globalPluginIds.contains(plugin.id)
+        let scopedProjects = state.projects.filter { $0.enabledPluginIds.contains(plugin.id) }
+        let bundledMCPs = state.contextUsage.bundledMCPIds(forPlugin: plugin.id)
+        let stats = state.contextUsage.pluginStats(for: plugin.id)
+
+        return VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
+            HStack(spacing: DesignTokens.Spacing.xs) {
+                Image(systemName: "puzzlepiece.extension")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+                Text(plugin.name)
+                    .font(DesignTokens.Typography.sectionTitle)
+                    .foregroundStyle(Color.primary)
+                    .lineLimit(1)
+                Spacer()
+            }
+
+            if !plugin.description.isEmpty {
+                Text(plugin.description)
+                    .font(DesignTokens.Typography.meta)
+                    .foregroundStyle(Color.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            keyValueRow("ID", value: plugin.id, monospaced: true)
+            if let version = plugin.version, !version.isEmpty {
+                keyValueRow("Version", value: version, monospaced: true)
+            }
+            keyValueRow("Contents", value: [plugin.hasMCP ? "MCP" : nil, plugin.hasSkills ? "Skills" : nil].compactMap { $0 }.joined(separator: " + "))
+            keyValueRow("Scope", value: isGlobal ? "Global Core" : (scopedProjects.isEmpty ? "Vault Only" : "\(scopedProjects.count) projects"))
+            keyValueRow("30d Calls", value: "\(stats.totalCalls30d)x", monospaced: true)
+            if !bundledMCPs.isEmpty {
+                keyValueRow("Bundled MCPs", value: bundledMCPs.joined(separator: ", "), monospaced: true)
+            }
+
+            Button {
+                NSWorkspace.shared.selectFile(plugin.path, inFileViewerRootedAtPath: "")
+            } label: {
+                Label("Reveal Plugin Folder", systemImage: "folder")
+                    .font(DesignTokens.Typography.metaMedium)
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .help("Reveal \(plugin.id) plugin folder in Finder")
+        }
+        .padding(DesignTokens.Spacing.sm)
+        .nativeCardSurface(cornerRadius: DesignTokens.CornerRadius.cardRadius)
+    }
+
+    // MARK: - Vault Diagnostics & Overview Cards
+
+    private var vaultDiagnosticsCard: some View {
         let totalServers = state.servers.count
         let healthValues = Array(state.mcpHealthByServerId.values)
         let errorCount = healthValues.filter { $0.state == .error }.count
         let warnCount = healthValues.filter { $0.state == .warning }.count
         let healthyCount = max(0, totalServers - errorCount - warnCount)
+        let guardrailCount = state.guardrailIssues.count
         let driftCount = state.driftIssues.count
 
-        let badgeTitle: String = {
-            if errorCount > 0 { return "\(errorCount) ERR" }
-            if warnCount > 0 || driftCount > 0 { return "\(warnCount + driftCount) WARN" }
-            return "READY"
-        }()
-        let badgeColor: Color = errorCount > 0
+        let badgeColor: Color = errorCount > 0 || state.guardrailIssues.contains(where: { $0.severity == .critical })
             ? DesignTokens.Colors.statusError
-            : ((warnCount > 0 || driftCount > 0) ? DesignTokens.tierOrange : DesignTokens.Colors.statusSuccess)
-        let badgeBg: Color = errorCount > 0
-            ? DesignTokens.Colors.statusErrorBg
-            : ((warnCount > 0 || driftCount > 0) ? DesignTokens.Colors.statusWarningBg : DesignTokens.Colors.statusSuccessBg)
+            : ((warnCount > 0 || driftCount > 0 || guardrailCount > 0) ? DesignTokens.Colors.statusWarning : DesignTokens.Colors.statusSuccess)
 
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                HStack(spacing: 6) {
-                    Image(systemName: errorCount > 0 ? "xmark.octagon.fill" : ((warnCount > 0 || driftCount > 0) ? "exclamationmark.triangle.fill" : "checkmark.circle.fill"))
-                        .font(.system(size: 12))
-                        .foregroundStyle(badgeColor)
-                    Text("System Status")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(DesignTokens.ink)
-                }
+        return VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
+            HStack(spacing: DesignTokens.Spacing.xs) {
+                Image(systemName: "heart.text.square")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(badgeColor)
+                Text("Vault Health")
+                    .font(DesignTokens.Typography.sectionHeader)
+                    .foregroundStyle(Color.primary)
                 Spacer()
                 Button {
-                    Task { await state.refreshDiagnostics() }
+                    Task {
+                        await state.refreshDiagnostics()
+                        await state.refreshGuardrails()
+                    }
                 } label: {
                     Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(DesignTokens.inkTertiary)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(Color.secondary)
                 }
                 .buttonStyle(.plain)
-                .help("Re-run MCP health and config drift checks")
-
-                Text(badgeTitle)
-                    .font(.system(size: 9, weight: .bold, design: .monospaced))
-                    .foregroundStyle(badgeColor)
-                    .padding(.horizontal, 5).padding(.vertical, 1)
-                    .background(badgeBg)
-                    .clipShape(RoundedRectangle(cornerRadius: 3))
+                .help("Re-run MCP health, drift, and guardrail checks")
+                .accessibilityLabel("Refresh Vault Health")
             }
 
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    Text("MCP Health:").font(.system(size: 9.5)).foregroundStyle(DesignTokens.inkTertiary)
-                    Spacer()
-                    Text("\(healthyCount)/\(totalServers) OK")
-                        .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-                        .foregroundStyle(errorCount > 0 ? DesignTokens.Colors.statusError : (warnCount > 0 ? DesignTokens.tierOrange : DesignTokens.Colors.statusSuccess))
-                }
-                HStack {
-                    Text("Config Drift:").font(.system(size: 9.5)).foregroundStyle(DesignTokens.inkTertiary)
-                    Spacer()
-                    Text(driftCount == 0 ? "In sync" : "\(driftCount) \(driftCount == 1 ? "issue" : "issues")")
-                        .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-                        .foregroundStyle(driftCount == 0 ? DesignTokens.secondary : DesignTokens.tierOrange)
-                }
-                HStack {
-                    Text("Last Sync:").font(.system(size: 9.5)).foregroundStyle(DesignTokens.inkTertiary)
-                    Spacer()
-                    Text(state.lastSyncDate?.formatted(date: .omitted, time: .shortened) ?? "Not synced yet").font(.system(size: 9.5, weight: .medium, design: .monospaced)).foregroundStyle(DesignTokens.secondary)
-                }
-            }
+            keyValueRow("MCP Health", value: "\(healthyCount)/\(totalServers) OK", monospaced: true)
+            keyValueRow("Guardrails", value: guardrailCount == 0 ? "Clean" : "\(guardrailCount) open", monospaced: true)
+            keyValueRow("Config Drift", value: driftCount == 0 ? "In sync" : "\(driftCount) issues", monospaced: true)
+            keyValueRow("Last Sync", value: state.lastSyncDate?.formatted(date: .omitted, time: .shortened) ?? "Not synced", monospaced: true)
 
             if driftCount > 0 {
                 Button {
                     state.syncAll()
                 } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "wand.and.stars")
-                        Text("Fix Drift (Sync All)")
-                    }
-                    .font(.system(size: 10, weight: .semibold))
-                    .frame(maxWidth: .infinity)
+                    Label("Reconcile Drift (Sync All)", systemImage: "arrow.triangle.2.circlepath")
+                        .font(DesignTokens.Typography.metaMedium)
+                        .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(DesignTokens.primaryContainer)
-                .controlSize(.mini)
-                .help(state.driftIssues.prefix(3).map(\.detail).joined(separator: "\n"))
+                .controlSize(.small)
+                .help("Synchronize Master Vault to fix configuration drift")
+            } else if guardrailCount > 0 {
+                Button {
+                    state.navigationSelection = .health
+                } label: {
+                    Label("Review in Health", systemImage: "stethoscope")
+                        .font(DesignTokens.Typography.metaMedium)
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("Open Health & Activity to inspect and fix guardrail issues")
             }
         }
-        .padding(12)
-        .background(DesignTokens.surfaceContainerLowest)
-        .clipShape(RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(DesignTokens.cardBorder, lineWidth: 1))
+        .padding(DesignTokens.Spacing.sm)
+        .nativeCardSurface(cornerRadius: DesignTokens.CornerRadius.cardRadius)
     }
 
-    private var menubarCompanionCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                HStack(spacing: 6) {
-                    Image(systemName: "menubar.dock.rectangle")
-                        .font(.system(size: 12))
-                        .foregroundStyle(DesignTokens.secondary)
-                    Text("Menubar Popover")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(DesignTokens.ink)
-                }
+    private var vaultOverviewCard: some View {
+        VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
+            HStack(spacing: DesignTokens.Spacing.xs) {
+                Image(systemName: "externaldrive.badge.checkmark")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+                Text("Master Vault")
+                    .font(DesignTokens.Typography.sectionHeader)
+                    .foregroundStyle(Color.primary)
                 Spacer()
-                Text("⌘0")
-                    .font(.system(size: 9, design: .monospaced))
-                    .foregroundStyle(DesignTokens.inkSecondary)
-                    .padding(.horizontal, 4).padding(.vertical, 1)
-                    .background(DesignTokens.surfaceContainer)
-                    .clipShape(RoundedRectangle(cornerRadius: 3))
+                Button {
+                    NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: PathConstants.vaultDirectory.path)
+                } label: {
+                    Image(systemName: "folder")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("Reveal Master Vault folder in Finder")
+                .accessibilityLabel("Reveal Master Vault")
             }
 
-            Text("Minimal menubar status indicator (ON) with quick shortcuts to open Control Center.")
-                .font(.system(size: 10.5))
-                .foregroundStyle(DesignTokens.inkSecondary)
-                .fixedSize(horizontal: false, vertical: true)
+            keyValueRow("Location", value: displayVaultRootPath, monospaced: true)
+            keyValueRow("Global Core", value: "\(state.globalServerIds.count) MCP · \(state.globalSkillIds.count) Sk · \(state.globalPluginIds.count) Pl", monospaced: true)
+            keyValueRow("Workspaces", value: "\(state.projects.count) registered", monospaced: true)
         }
-        .padding(12)
-        .background(DesignTokens.surfaceContainerLowest)
-        .clipShape(RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(DesignTokens.cardBorder, lineWidth: 1))
+        .padding(DesignTokens.Spacing.sm)
+        .nativeCardSurface(cornerRadius: DesignTokens.CornerRadius.cardRadius)
     }
 
-    private var auditLogCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                HStack(spacing: 6) {
-                    Image(systemName: "clock.arrow.circlepath")
-                        .font(.system(size: 12))
-                        .foregroundStyle(DesignTokens.secondary)
-                    Text("Sync Status")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(DesignTokens.ink)
-                }
-                Spacer()
-                if let lastSync = state.lastSyncDate {
-                    Text(lastSync.formatted(date: .omitted, time: .shortened))
-                        .font(.system(size: 9.5, design: .monospaced))
-                        .foregroundStyle(DesignTokens.secondary)
-                }
-            }
-
-            VStack(alignment: .leading, spacing: 5) {
-                if let msg = state.statusMessage {
-                    auditItem(title: "Status", subtitle: msg)
-                }
-                auditItem(title: "Vault Root", subtitle: displayVaultRootPath)
-                auditItem(title: "Global MCP", subtitle: "\(state.globalServerIds.count) of \(state.servers.count) active")
-            }
+    private func keyValueRow(_ key: String, value: String, monospaced: Bool = false) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: DesignTokens.Spacing.xs) {
+            Text(key)
+                .font(DesignTokens.Typography.meta)
+                .foregroundStyle(Color.secondary)
+            Spacer(minLength: DesignTokens.Spacing.xxs)
+            Text(value)
+                .font(monospaced ? DesignTokens.Typography.metaMonospaced : DesignTokens.Typography.metaMedium)
+                .foregroundStyle(Color.primary)
+                .lineLimit(1)
+                .truncationMode(.middle)
         }
-        .padding(12)
-        .background(DesignTokens.surfaceContainerLowest)
-        .clipShape(RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(DesignTokens.cardBorder, lineWidth: 1))
     }
 
     private var displayVaultRootPath: String {
@@ -229,15 +374,5 @@ public struct MasterVaultInspectorView: View {
             return "~/.gemini/manager-vault"
         }
         return (rawPath as NSString).abbreviatingWithTildeInPath
-    }
-
-    private func auditItem(title: String, subtitle: String) -> some View {
-        VStack(alignment: .leading, spacing: 1) {
-            HStack(spacing: 4) {
-                Circle().fill(DesignTokens.secondary).frame(width: 4, height: 4)
-                Text(title).font(.system(size: 10, weight: .medium)).foregroundStyle(DesignTokens.ink)
-            }
-            Text(subtitle).font(.system(size: 9, design: .monospaced)).foregroundStyle(DesignTokens.inkTertiary).padding(.leading, 8)
-        }
     }
 }
