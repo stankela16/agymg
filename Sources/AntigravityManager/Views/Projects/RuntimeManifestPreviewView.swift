@@ -127,21 +127,32 @@ public struct RuntimeManifestPreviewView: View {
         return "{\n  \"mcpServers\" : {\n\n  }\n}"
     }
 
-    func updateManifest() {
-        manifestJSON = Self.generateManifestJSON(project: project, servers: state.servers)
+    @discardableResult
+    func updateManifest() -> String {
+        let generated = Self.generateManifestJSON(project: project, servers: state.servers)
+        manifestJSON = generated
+        return generated
     }
 
-    private func updateManifestAsync(project: ProjectProfile, servers: [MCPServerDefinition]) async {
+    @discardableResult
+    func updateManifestAsync() async -> String {
+        await updateManifestAsync(project: project, servers: state.servers)
+    }
+
+    @discardableResult
+    func updateManifestAsync(project: ProjectProfile, servers: [MCPServerDefinition]) async -> String {
         let generated = await Task.detached(priority: .userInitiated) {
             Self.generateManifestJSON(project: project, servers: servers)
         }.value
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled else { return manifestJSON }
         manifestJSON = generated
+        return generated
     }
 
-    func handleRegenerate() {
+    @discardableResult
+    func handleRegenerate() -> String {
         state.triggerProjectSync(project: project)
-        updateManifest()
+        return updateManifest()
     }
 
     private var manifestInputKey: ManifestInputKey {

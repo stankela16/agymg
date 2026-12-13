@@ -639,50 +639,30 @@ public struct OmniImportSheet: View {
         let customIdClean = SkillImportService.normalizeSkillId(customSkillId)
         let explicitCustomId: String? = customIdClean.isEmpty ? nil : customIdClean
         let overwrite = overwriteExistingSkill
-        let trimmedInput = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let targetProject: ProjectProfile?
+        let enableGlobally: Bool
+        switch chosenScope {
+        case .vaultOnly:
+            targetProject = nil
+            enableGlobally = false
+        case .globalCore:
+            targetProject = nil
+            enableGlobally = true
+        case .project(let projectId):
+            targetProject = state.projects.first(where: { $0.id == projectId })
+            enableGlobally = false
+        }
 
         Task {
             do {
-                switch candidate.payload {
-                case .mcpServers(let servers):
-                    for server in servers {
-                        await state.saveServer(server, enableGlobally: chosenScope == .globalCore)
-                        if case .project(let projectId) = chosenScope {
-                            let alreadyEnabled = state.projects
-                                .first(where: { $0.id == projectId })?
-                                .enabledMCPServerIds
-                                .contains(server.id) ?? false
-                            if !alreadyEnabled {
-                                state.toggleProjectServer(projectId: projectId, serverId: server.id)
-                            }
-                        }
-                    }
-
-                case .githubSkill:
-                    let imported = try await state.importVaultSkill(
-                        fromGitHubURL: trimmedInput,
-                        customId: explicitCustomId,
-                        overwrite: overwrite
-                    )
-                    applySkillScope(imported.id, scope: chosenScope)
-
-                case .skillsRegistry(let owner, let repo, let skillName, let githubURL):
-                    let cloneSourceURL: String
-                    if let branch = githubURL.branch, let subpath = githubURL.subpath {
-                        cloneSourceURL = "https://github.com/\(owner)/\(repo)/tree/\(branch)/\(subpath)"
-                    } else if let branch = githubURL.branch {
-                        cloneSourceURL = "https://github.com/\(owner)/\(repo)/tree/\(branch)"
-                    } else {
-                        cloneSourceURL = "https://github.com/\(owner)/\(repo)"
-                    }
-                    let effectiveCustomId = explicitCustomId ?? skillName ?? githubURL.suggestedSkillId
-                    let imported = try await state.importVaultSkill(
-                        fromGitHubURL: cloneSourceURL,
-                        customId: effectiveCustomId,
-                        overwrite: overwrite
-                    )
-                    applySkillScope(imported.id, scope: chosenScope)
-                }
+                _ = try await state.importOmniCandidate(
+                    candidate,
+                    targetProject: targetProject,
+                    enableGlobally: enableGlobally,
+                    overwriteExistingSkill: overwrite,
+                    customSkillId: explicitCustomId
+                )
 
                 isImporting = false
                 onImported?()
@@ -690,25 +670,6 @@ public struct OmniImportSheet: View {
             } catch {
                 isImporting = false
                 importError = error.localizedDescription
-            }
-        }
-    }
-
-    private func applySkillScope(_ skillId: String, scope: OmniImportTargetScope) {
-        switch scope {
-        case .vaultOnly:
-            break
-        case .globalCore:
-            if !state.globalSkillIds.contains(skillId) {
-                state.toggleGlobalSkill(id: skillId)
-            }
-        case .project(let projectId):
-            let alreadyEnabled = state.projects
-                .first(where: { $0.id == projectId })?
-                .enabledSkillIds
-                .contains(skillId) ?? false
-            if !alreadyEnabled {
-                state.toggleProjectSkill(projectId: projectId, skillId: skillId)
             }
         }
     }

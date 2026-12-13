@@ -1340,7 +1340,8 @@ public final class AppState {
         _ candidate: OmniImportCandidate,
         targetProject: ProjectProfile? = nil,
         enableGlobally: Bool = true,
-        overwriteExistingSkill: Bool = false
+        overwriteExistingSkill: Bool = false,
+        customSkillId: String? = nil
     ) async throws -> OmniImportResult {
         switch candidate.payload {
         case .mcpServers(let importedServers):
@@ -1392,15 +1393,17 @@ public final class AppState {
                 parsed: parsed,
                 targetProject: targetProject,
                 enableGlobally: enableGlobally,
-                overwrite: overwriteExistingSkill
+                overwrite: overwriteExistingSkill,
+                customSkillId: customSkillId
             )
 
-        case .skillsRegistry(_, _, _, let parsed):
+        case .skillsRegistry(_, _, let skillName, let parsed):
             return try await importOmniSkill(
                 parsed: parsed,
                 targetProject: targetProject,
                 enableGlobally: enableGlobally,
-                overwrite: overwriteExistingSkill
+                overwrite: overwriteExistingSkill,
+                customSkillId: customSkillId ?? skillName
             )
         }
     }
@@ -1409,7 +1412,8 @@ public final class AppState {
         parsed: ParsedGitHubSkillURL,
         targetProject: ProjectProfile?,
         enableGlobally: Bool,
-        overwrite: Bool
+        overwrite: Bool,
+        customSkillId: String? = nil
     ) async throws -> OmniImportResult {
         var baseURL = parsed.repoCloneURL
         if baseURL.hasSuffix(".git") {
@@ -1427,9 +1431,16 @@ public final class AppState {
             targetURL = baseURL
         }
 
+        let effectiveCustomId: String?
+        if let customSkillId, !customSkillId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            effectiveCustomId = customSkillId
+        } else {
+            effectiveCustomId = parsed.suggestedSkillId
+        }
+
         let imported = try await importVaultSkill(
             fromGitHubURL: targetURL,
-            customId: parsed.suggestedSkillId,
+            customId: effectiveCustomId,
             overwrite: overwrite
         )
 

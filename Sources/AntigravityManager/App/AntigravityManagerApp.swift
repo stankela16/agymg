@@ -84,7 +84,14 @@ struct AntigravityManagerApp: App {
     @State private var appState = AppState()
     @Environment(\.openWindow) private var openWindow
 
-    init() {}
+    init() {
+        let state = AppState()
+        _appState = State(initialValue: state)
+        WindowRouter.shared.onToggleQuickSwitcher = { [weak state] in
+            guard let state else { return }
+            QuickSwitcherController.shared.toggle(state: state)
+        }
+    }
 
     var body: some Scene {
         // Menu Bar First: declare MenuBarExtra as the primary scene so login launches stay quiet in the menu bar.
@@ -139,8 +146,13 @@ struct AntigravityManagerApp: App {
     }
 
     private func setupWindowRouter() {
+        let state = appState
         WindowRouter.shared.openControlCenter = {
             openWindow(id: "control-center")
+        }
+        WindowRouter.shared.onToggleQuickSwitcher = { [weak state] in
+            guard let state else { return }
+            QuickSwitcherController.shared.toggle(state: state)
         }
     }
 }

@@ -43,6 +43,12 @@ public struct ControlCenterView: View {
         .sheet(item: $editingSkill) { skill in
             SkillEditorSheet(skill: skill) { _ in state.reloadSkills(syncUpdatedSkillId: skill.id) }
         }
+        .sheet(isPresented: Bindable(WindowRouter.shared).isOmniImportPresented) {
+            OmniImportSheet(
+                state: state,
+                initialTargetProjectId: activeProjectIdForOmniImport
+            )
+        }
         .alert(item: $deletionTarget) { target in
             deletionAlert(for: target)
         }
@@ -59,6 +65,13 @@ public struct ControlCenterView: View {
             editingSkill = requested
             state.requestedSkillToEdit = nil
         }
+    }
+
+    private var activeProjectIdForOmniImport: String? {
+        if case .project(let projectId) = state.navigationSelection {
+            return projectId
+        }
+        return nil
     }
 
     @ViewBuilder

@@ -614,7 +614,7 @@ final class AntigravityManagerTests: XCTestCase {
     }
 
     // MARK: - Regression: RuntimeManifestPreviewView Reactivity
-    func testRuntimeManifestPreviewReactivity() {
+    func testRuntimeManifestPreviewReactivity() async {
         let state = AppState()
         let serverA = MCPServerDefinition(
             id: "mcp-alpha",
@@ -640,9 +640,13 @@ final class AntigravityManagerTests: XCTestCase {
         )
         state.projects = [initialProject]
 
-        // 1. Initial preview contains mcp-alpha under mcpServers, not mcp-beta or legacy fake schema keys
+        // 1. init must perform zero synchronous JSON encoding; explicit async generation populates exact manifest
         let initialView = RuntimeManifestPreviewView(project: initialProject, state: state)
-        let initialJSON = initialView.manifestJSON
+        XCTAssertTrue(
+            initialView.manifestJSON.isEmpty,
+            "RuntimeManifestPreviewView.init must not synchronously serialize JSON on the main actor"
+        )
+        let initialJSON = await initialView.updateManifestAsync()
         XCTAssertTrue(initialJSON.contains("\"mcpServers\""))
         XCTAssertTrue(initialJSON.contains("mcp-alpha"))
         XCTAssertFalse(initialJSON.contains("mcp-beta"))
@@ -655,15 +659,16 @@ final class AntigravityManagerTests: XCTestCase {
             return
         }
 
-        // ProjectProfile value equality must fail so SwiftUI .task(id: project) detects change
+        // ProjectProfile value equality must fail so SwiftUI .task(id: manifestInputKey) detects change
         XCTAssertNotEqual(
             initialProject, updatedProject,
-            "Toggled project must NOT equal initial project, enabling SwiftUI .task(id: project) execution"
+            "Toggled project must NOT equal initial project, enabling SwiftUI .task(id:) execution"
         )
 
-        // 3. Updated preview reflects newly toggled server
+        // 3. Updated preview reflects newly toggled server via off-main-actor async generation
         let updatedView = RuntimeManifestPreviewView(project: updatedProject, state: state)
-        let updatedJSON = updatedView.manifestJSON
+        XCTAssertTrue(updatedView.manifestJSON.isEmpty)
+        let updatedJSON = await updatedView.updateManifestAsync()
         XCTAssertTrue(updatedJSON.contains("mcp-alpha"))
         XCTAssertTrue(updatedJSON.contains("mcp-beta"))
         XCTAssertNotEqual(initialJSON, updatedJSON, "Manifest JSON must update when servers are toggled")
@@ -675,7 +680,8 @@ final class AntigravityManagerTests: XCTestCase {
             return
         }
         let finalView = RuntimeManifestPreviewView(project: finalProject, state: state)
-        let finalJSON = finalView.manifestJSON
+        XCTAssertTrue(finalView.manifestJSON.isEmpty)
+        let finalJSON = await finalView.updateManifestAsync()
         XCTAssertFalse(finalJSON.contains("mcp-alpha"))
         XCTAssertTrue(finalJSON.contains("mcp-beta"))
         state.cancelPendingTasks()
@@ -703,7 +709,11 @@ final class AntigravityManagerTests: XCTestCase {
         state.projects = [project]
 
         let previewView = RuntimeManifestPreviewView(project: project, state: state)
-        let initialJSON = previewView.manifestJSON
+        XCTAssertTrue(
+            previewView.manifestJSON.isEmpty,
+            "RuntimeManifestPreviewView.init must stay lazy and avoid synchronous JSON serialization"
+        )
+        let initialJSON = await previewView.updateManifestAsync()
         XCTAssertTrue(initialJSON.contains("v1.js"))
 
         // Update server config in state
@@ -711,10 +721,11 @@ final class AntigravityManagerTests: XCTestCase {
         state.servers = [server]
 
         // Trigger Regenerate action
-        previewView.handleRegenerate()
+        let regeneratedJSON = previewView.handleRegenerate()
 
         // Verify updated manifest JSON
         let refreshedJSON = RuntimeManifestPreviewView.generateManifestJSON(project: project, servers: state.servers)
+        XCTAssertEqual(regeneratedJSON, refreshedJSON)
         XCTAssertTrue(refreshedJSON.contains("v2_regenerated.ts"))
         XCTAssertTrue(refreshedJSON.contains("bun"))
         XCTAssertNotEqual(initialJSON, refreshedJSON)

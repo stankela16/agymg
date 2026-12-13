@@ -180,7 +180,7 @@ final class M1ChallengerVerificationTests: XCTestCase {
     }
 
     // MARK: - Mission 4: RuntimeManifestPreviewView Body Zero-Lag Verification
-    func testRuntimeManifestPreviewViewBodyDoesNotEncodeSynchronously() {
+    func testRuntimeManifestPreviewViewBodyDoesNotEncodeSynchronously() async {
         let state = AppState(autoload: false)
         let project = ProjectProfile(
             id: "test-runtime-proj",
@@ -200,27 +200,41 @@ final class M1ChallengerVerificationTests: XCTestCase {
 
         let previewView = RuntimeManifestPreviewView(project: project, state: state)
 
+        // init must NOT eagerly encode JSON on the main actor
+        XCTAssertTrue(
+            previewView.manifestJSON.isEmpty,
+            "RuntimeManifestPreviewView.init must perform zero synchronous JSON encoding"
+        )
+
         // Evaluate view body multiple times
         let body1 = previewView.body
         let body2 = previewView.body
         XCTAssertNotNil(body1)
         XCTAssertNotNil(body2)
 
-        // Verify via Mirror that manifestJSON is stored in @State, not evaluated on the fly in body
+        // Verify via Mirror that manifestJSON is stored in @State and body did not synchronously encode JSON
         let mirror = Mirror(reflecting: previewView)
         var hasStoredManifestJSON = false
         for child in mirror.children {
             if child.label == "_manifestJSON" {
                 hasStoredManifestJSON = true
                 if let stateProperty = child.value as? State<String> {
-                    let jsonText = stateProperty.wrappedValue
-                    XCTAssertTrue(jsonText.contains("\"mcpServers\""))
-                    XCTAssertTrue(jsonText.contains("server-alpha"))
-                    XCTAssertTrue(jsonText.contains("index.js"))
+                    XCTAssertEqual(
+                        stateProperty.wrappedValue, "",
+                        "Evaluating body must not synchronously encode manifestJSON"
+                    )
                 }
             }
         }
         XCTAssertTrue(hasStoredManifestJSON, "RuntimeManifestPreviewView must store manifestJSON in @State property")
+
+        // Verify off-main-actor async generation and explicit updateManifest produce the exact expected JSON
+        let asyncGenerated = await previewView.updateManifestAsync()
+        let syncGenerated = previewView.updateManifest()
+        XCTAssertEqual(asyncGenerated, syncGenerated)
+        XCTAssertTrue(asyncGenerated.contains("\"mcpServers\""))
+        XCTAssertTrue(asyncGenerated.contains("server-alpha"))
+        XCTAssertTrue(asyncGenerated.contains("index.js"))
         state.cancelPendingTasks()
     }
 
@@ -333,12 +347,17 @@ final class M1ChallengerVerificationTests: XCTestCase {
         state.projects = [project]
 
         let preview = RuntimeManifestPreviewView(project: project, state: state)
+        XCTAssertTrue(
+            preview.manifestJSON.isEmpty,
+            "RuntimeManifestPreviewView.init must not synchronously serialize JSON"
+        )
 
-        // Verify initial manifest string
-        XCTAssertTrue(preview.manifestJSON.contains("\"mcpServers\""))
-        XCTAssertTrue(preview.manifestJSON.contains("mcp-eval-1"))
-        XCTAssertTrue(preview.manifestJSON.contains("deno"))
-        XCTAssertFalse(preview.manifestJSON.contains("schemaVersion"))
+        // Verify off-main-actor initial manifest generation
+        let initialManifest = await preview.updateManifestAsync()
+        XCTAssertTrue(initialManifest.contains("\"mcpServers\""))
+        XCTAssertTrue(initialManifest.contains("mcp-eval-1"))
+        XCTAssertTrue(initialManifest.contains("deno"))
+        XCTAssertFalse(initialManifest.contains("schemaVersion"))
 
         // Add server2 to state and project
         let server2 = MCPServerDefinition(
@@ -353,14 +372,17 @@ final class M1ChallengerVerificationTests: XCTestCase {
         updatedProject.enabledMCPServerIds.insert("mcp-eval-2")
         state.projects = [updatedProject]
 
-        // Create updated preview view simulating SwiftUI re-render
+        // Create updated preview view simulating SwiftUI re-render + async .task execution
         let updatedPreview = RuntimeManifestPreviewView(project: updatedProject, state: state)
-        XCTAssertTrue(updatedPreview.manifestJSON.contains("mcp-eval-2"))
-        XCTAssertTrue(updatedPreview.manifestJSON.contains("python3"))
+        XCTAssertTrue(updatedPreview.manifestJSON.isEmpty)
+        let updatedManifest = await updatedPreview.updateManifestAsync()
+        XCTAssertTrue(updatedManifest.contains("mcp-eval-1"))
+        XCTAssertTrue(updatedManifest.contains("mcp-eval-2"))
+        XCTAssertTrue(updatedManifest.contains("python3"))
 
         // Now test handleRegenerate directly on preview
-        preview.handleRegenerate()
-        XCTAssertTrue(preview.manifestJSON.contains("mcp-eval-1"))
+        let regeneratedManifest = preview.handleRegenerate()
+        XCTAssertTrue(regeneratedManifest.contains("mcp-eval-1"))
 
         // Give background task a moment
         try? await Task.sleep(nanoseconds: 50_000_000)

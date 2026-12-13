@@ -567,4 +567,56 @@ final class V2AppStateAndLifecycleTests: XCTestCase {
 
         state.cancelPendingTasks()
     }
+
+    func testWave2QuickSwitcherAndOmniImportSeamWiring() async throws {
+        let state = AppState(autoload: false)
+        await state.vaultService.initializeVaultIfNeeded()
+
+        let previousToggleHandler = WindowRouter.shared.onToggleQuickSwitcher
+        let previousOmniPresented = WindowRouter.shared.isOmniImportPresented
+        defer {
+            QuickSwitcherController.shared.hide()
+            WindowRouter.shared.onToggleQuickSwitcher = previousToggleHandler
+            WindowRouter.shared.isOmniImportPresented = previousOmniPresented
+            state.cancelPendingTasks()
+        }
+
+        // 1. QuickSwitcher toggle seam bound via WindowRouter
+        QuickSwitcherController.shared.hide()
+        WindowRouter.shared.onToggleQuickSwitcher = { [weak state] in
+            guard let state else { return }
+            QuickSwitcherController.shared.toggle(state: state)
+        }
+        XCTAssertFalse(QuickSwitcherController.shared.isVisible)
+        WindowRouter.shared.toggleQuickSwitcher()
+        XCTAssertTrue(QuickSwitcherController.shared.isVisible)
+        WindowRouter.shared.toggleQuickSwitcher()
+        XCTAssertFalse(QuickSwitcherController.shared.isVisible)
+
+        // 2. OmniImport presentation seam via WindowRouter + ControlCenterView
+        WindowRouter.shared.isOmniImportPresented = false
+        WindowRouter.shared.requestOmniImport(openControlCenterIfNeeded: false)
+        XCTAssertTrue(WindowRouter.shared.isOmniImportPresented)
+        let controlCenter = ControlCenterView(state: state)
+        let omniSheet = OmniImportSheet(state: state)
+        XCTAssertNotNil(controlCenter.body)
+        XCTAssertNotNil(omniSheet.body)
+
+        // 3. Vault-only import via importOmniCandidate saves to catalog without enabling globally
+        let candidate = try SkillImportService.parseOmniImport("""
+        {
+          "mcpServers": {
+            "vault-only-mcp": { "url": "https://mcp.example.com/mcp" }
+          }
+        }
+        """)
+        let result = try await state.importOmniCandidate(
+            candidate,
+            targetProject: nil,
+            enableGlobally: false
+        )
+        XCTAssertEqual(result.importedServerIds, ["vault-only-mcp"])
+        XCTAssertTrue(state.servers.contains { $0.id == "vault-only-mcp" })
+        XCTAssertFalse(state.globalServerIds.contains("vault-only-mcp"))
+    }
 }
