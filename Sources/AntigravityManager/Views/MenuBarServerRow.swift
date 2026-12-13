@@ -49,28 +49,42 @@ public struct MenuBarServerRow: View {
         projectId != nil && isGlobal
     }
 
+    private var healthStatus: MCPServerHealthStatus? {
+        state.mcpHealthByServerId[server.id]
+    }
+
+    private var hasHealthAlert: Bool {
+        guard let healthStatus else { return false }
+        return healthStatus.state == .error || healthStatus.state == .warning
+    }
+
     public var body: some View {
-        VStack(alignment: .leading, spacing: DesignTokens.Spacing.xxs) {
+        VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: DesignTokens.Spacing.xs) {
                 rowHeaderButton
-                toggleControl
+                trailingMetadataAndToggle
             }
+            .padding(.horizontal, DesignTokens.Spacing.xs)
+            .frame(minHeight: DesignTokens.Dimensions.rowHeight)
 
             if isExpanded {
+                Divider()
+                    .background(Color(nsColor: .separatorColor).opacity(0.6))
+                    .padding(.horizontal, DesignTokens.Spacing.xs)
+
                 expandedDetailView
             }
         }
-        .padding(.horizontal, DesignTokens.Spacing.xs)
-        .padding(.vertical, DesignTokens.Spacing.xxs)
-        .background(isExpanded ? DesignTokens.surfaceContainerLow : (isHovered ? DesignTokens.surfaceContainerHigh : Color.clear))
-        .clipShape(RoundedRectangle(cornerRadius: 6))
-        .overlay(
-            RoundedRectangle(cornerRadius: 6)
-                .strokeBorder(isExpanded ? DesignTokens.cardBorder : Color.clear, lineWidth: 0.75)
-        )
+        .highDensityRowSurface(isHovered: isHovered, isSelected: isExpanded)
         .contentShape(Rectangle())
         .onHover { isHovered = $0 }
+        .contextMenu {
+            contextMenuContent
+        }
+        .accessibilityElement(children: .contain)
     }
+
+    // MARK: - Single-Line Header
 
     @ViewBuilder
     private var rowHeaderButton: some View {
@@ -79,7 +93,8 @@ public struct MenuBarServerRow: View {
                 headerLabel
             }
             .buttonStyle(.plain)
-            .help(isExpanded ? "Collapse \(server.name) details" : "Inspect \(server.name) endpoint and health")
+            .help(isExpanded ? "Collapse \(server.name) details" : "Inspect \(server.name) endpoint, footprint, and health")
+            .accessibilityLabel("\(server.name), \(isExpanded ? "collapse details" : "inspect details")")
         } else {
             headerLabel
         }
@@ -89,150 +104,197 @@ public struct MenuBarServerRow: View {
         HStack(spacing: DesignTokens.Spacing.xs) {
             Circle()
                 .fill(statusDotColor)
-                .frame(width: 6, height: 6)
+                .frame(width: DesignTokens.Dimensions.statusDotSize, height: DesignTokens.Dimensions.statusDotSize)
+                .help(statusDotHelp)
+                .accessibilityHidden(true)
 
-            VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: DesignTokens.Spacing.xxs) {
-                    Text(server.name)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(DesignTokens.ink)
-                        .lineLimit(1)
+            Text(server.name)
+                .font(DesignTokens.Typography.rowTitleCompact)
+                .foregroundStyle(isEnabled ? Color.primary : Color.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
 
-                    if isInheritedGlobal {
-                        Text("GLOBAL")
-                            .font(.system(size: 8, weight: .bold, design: .monospaced))
-                            .foregroundStyle(DesignTokens.tierOrange)
-                            .padding(.horizontal, DesignTokens.Spacing.xxs)
-                            .padding(.vertical, 1)
-                            .background(DesignTokens.tierOrange.opacity(0.12))
-                            .clipShape(Capsule())
-                            .help("Inherited from Global Core (active across all workspaces)")
-                    } else if projectId != nil && isProjectEnabled {
-                        Text("PROJECT")
-                            .font(.system(size: 8, weight: .bold, design: .monospaced))
-                            .foregroundStyle(DesignTokens.secondary)
-                            .padding(.horizontal, DesignTokens.Spacing.xxs)
-                            .padding(.vertical, 1)
-                            .background(DesignTokens.secondary.opacity(0.12))
-                            .clipShape(Capsule())
-                            .help("Locally enabled for this project")
-                    }
-
-                    if onToggleExpand != nil && (isHovered || isExpanded) {
-                        Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 8, weight: .bold))
-                            .foregroundStyle(DesignTokens.inkTertiary)
-                    }
-
-                    if isEnabled, state.contextUsage.scannedSessionsCount > 0 {
-                        let stats = state.contextUsage.mcpStats(for: server.id)
-                        let calls = projectId.map { stats.calls(inProject: $0) } ?? stats.totalCalls30d
-                        Text("\(calls)x")
-                            .font(.system(size: 8, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(calls == 0 ? DesignTokens.tierOrange : DesignTokens.inkTertiary)
-                            .padding(.horizontal, 4)
-                            .padding(.vertical, 1)
-                            .background(calls == 0 ? DesignTokens.tierOrange.opacity(0.12) : DesignTokens.surfaceContainer)
-                            .clipShape(Capsule())
-                            .help(calls == 0
-                                  ? "Dormant: 0 calls in the last 30 days (\(stats.totalCalls30d)x across all projects)"
-                                  : "\(calls) calls in the last 30 days")
-                    }
-                }
-
-                if !isExpanded {
-                    Text(serverSubtitle)
-                        .font(.system(size: 10))
-                        .foregroundStyle(DesignTokens.inkTertiary)
-                        .lineLimit(1)
-                }
+            if let health = healthStatus, health.state == .error || health.state == .warning {
+                Image(systemName: health.state == .error ? "xmark.octagon.fill" : "exclamationmark.triangle.fill")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(health.state == .error ? Color(nsColor: .systemRed) : Color(nsColor: .systemOrange))
+                    .help("\(health.summary): \(health.detail)")
+                    .accessibilityLabel("\(health.state == .error ? "Error" : "Warning"): \(health.summary)")
             }
 
-            Spacer(minLength: 0)
+            if onToggleExpand != nil && (isHovered || isExpanded) {
+                Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .imageScale(.small)
+                    .foregroundStyle(Color(nsColor: .tertiaryLabelColor))
+                    .accessibilityHidden(true)
+            }
+
+            Spacer(minLength: DesignTokens.Spacing.xxs)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
     }
 
-    private var statusDotColor: Color {
-        if let health = state.mcpHealthByServerId[server.id], health.state == .error {
-            return DesignTokens.Colors.statusError
-        }
-        if isEnabled {
-            if let health = state.mcpHealthByServerId[server.id], health.state == .warning {
-                return DesignTokens.tierOrange
+    private var trailingMetadataAndToggle: some View {
+        HStack(spacing: DesignTokens.Spacing.xxs) {
+            scopeBadge
+
+            if isEnabled, state.contextUsage.scannedSessionsCount > 0 {
+                let stats = state.contextUsage.mcpStats(for: server.id)
+                let calls = projectId.map { stats.calls(inProject: $0) } ?? stats.totalCalls30d
+                Text("\(calls)x")
+                    .font(DesignTokens.Typography.metaMonospaced)
+                    .monospacedDigit()
+                    .foregroundStyle(calls == 0 ? Color(nsColor: .systemOrange) : Color.secondary)
+                    .padding(.horizontal, calls == 0 ? DesignTokens.Spacing.xxs : 2)
+                    .padding(.vertical, 2)
+                    .background(calls == 0 ? Color(nsColor: .systemOrange).opacity(0.12) : Color.clear)
+                    .clipShape(RoundedRectangle(cornerRadius: DesignTokens.CornerRadius.xs, style: .continuous))
+                    .fixedSize()
+                    .help(calls == 0
+                        ? "Dormant: 0 calls in the last 30 days (\(stats.totalCalls30d)x across all projects)"
+                        : "\(calls) \(calls == 1 ? "call" : "calls") in the last 30 days")
+                    .accessibilityLabel(calls == 0 ? "Dormant, 0 calls in 30 days" : "\(calls) calls in 30 days")
             }
-            return DesignTokens.Colors.statusSuccess
+
+            toggleControl
         }
-        return DesignTokens.inkTertiary.opacity(0.4)
+        .fixedSize(horizontal: true, vertical: false)
     }
 
+    @ViewBuilder
+    private var scopeBadge: some View {
+        if isInheritedGlobal {
+            Text("GLOBAL")
+                .font(DesignTokens.Typography.metaMonospaced)
+                .foregroundStyle(Color(nsColor: .systemOrange))
+                .padding(.horizontal, DesignTokens.Spacing.xxs)
+                .padding(.vertical, 2)
+                .background(Color(nsColor: .systemOrange).opacity(0.12))
+                .clipShape(RoundedRectangle(cornerRadius: DesignTokens.CornerRadius.xs, style: .continuous))
+                .fixedSize()
+                .help("Inherited from Global Core (active across all workspaces)")
+        } else if projectId != nil && isProjectEnabled {
+            Text("PROJ")
+                .font(DesignTokens.Typography.metaMonospaced)
+                .foregroundStyle(Color.accentColor)
+                .padding(.horizontal, DesignTokens.Spacing.xxs)
+                .padding(.vertical, 2)
+                .background(Color.accentColor.opacity(0.12))
+                .clipShape(RoundedRectangle(cornerRadius: DesignTokens.CornerRadius.xs, style: .continuous))
+                .fixedSize()
+                .help("Enabled locally for this project")
+        }
+    }
+
+    private var statusDotColor: Color {
+        if let health = healthStatus, health.state == .error {
+            return Color(nsColor: .systemRed)
+        }
+        if isEnabled {
+            if let health = healthStatus, health.state == .warning {
+                return Color(nsColor: .systemOrange)
+            }
+            return Color(nsColor: .systemGreen)
+        }
+        return Color(nsColor: .tertiaryLabelColor).opacity(0.5)
+    }
+
+    private var statusDotHelp: String {
+        if let health = healthStatus, health.state == .error {
+            return "Error: \(health.summary)"
+        }
+        if isEnabled {
+            if let health = healthStatus, health.state == .warning {
+                return "Warning: \(health.summary)"
+            }
+            return isInheritedGlobal ? "Enabled globally" : "Enabled"
+        }
+        return "Disabled"
+    }
+
+    // MARK: - Inline Detail Tray
+
     private var expandedDetailView: some View {
-        VStack(alignment: .leading, spacing: DesignTokens.Spacing.xxs) {
-            HStack(spacing: DesignTokens.Spacing.xxs) {
+        let footprint = state.contextUsage.mcpFootprint(for: server.id)
+
+        return VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
+            HStack(spacing: DesignTokens.Spacing.xs) {
                 Text(server.transportLabel)
-                    .font(.system(size: 8.5, weight: .bold, design: .monospaced))
-                    .foregroundStyle(DesignTokens.secondary)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1.5)
-                    .background(DesignTokens.storeBlueTint)
-                    .clipShape(Capsule())
+                    .font(DesignTokens.Typography.metaMedium)
+                    .foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, DesignTokens.Spacing.xxs)
+                    .padding(.vertical, 2)
+                    .background(Color.accentColor.opacity(0.12))
+                    .clipShape(RoundedRectangle(cornerRadius: DesignTokens.CornerRadius.xs, style: .continuous))
 
                 Text(server.category)
-                    .font(.system(size: 8.5, weight: .medium, design: .monospaced))
-                    .foregroundStyle(DesignTokens.inkSecondary)
+                    .font(DesignTokens.Typography.meta)
+                    .foregroundStyle(Color.secondary)
+                    .lineLimit(1)
 
                 Spacer(minLength: 0)
 
-                let fp = state.contextUsage.mcpFootprint(for: server.id)
-                if fp.claudeStartupTokens > 0 {
-                    let toolsSuffix = fp.toolCount > 0 ? "\(fp.toolCount)t · " : ""
-                    Text("\(toolsSuffix)~\(ResourceFootprint.formatTokens(fp.claudeStartupTokens)) tok")
-                        .font(.system(size: 8.5, weight: .medium, design: .monospaced))
-                        .foregroundStyle(DesignTokens.inkTertiary)
-                        .help("Estimated Context Footprint: ~\(fp.antigravityStartupTokens) tok (Antigravity) / ~\(fp.claudeStartupTokens) tok (Claude Code)")
+                if footprint.claudeStartupTokens > 0 || footprint.toolCount > 0 {
+                    let toolsPrefix = footprint.toolCount > 0 ? "\(footprint.toolCount)t · " : ""
+                    let tokensText = footprint.claudeStartupTokens > 0
+                        ? "~\(ResourceFootprint.formatTokens(footprint.claudeStartupTokens)) tok"
+                        : ""
+                    Text("\(toolsPrefix)\(tokensText)")
+                        .font(DesignTokens.Typography.metaMonospaced)
+                        .foregroundStyle(Color.secondary)
+                        .help("Estimated Context Footprint: ~\(footprint.antigravityStartupTokens) tok (Antigravity) / ~\(footprint.claudeStartupTokens) tok (Claude Code)")
                 }
             }
 
-            HStack(alignment: .top, spacing: DesignTokens.Spacing.xxs) {
+            HStack(alignment: .top, spacing: DesignTokens.Spacing.xs) {
                 Text(server.displayEndpoint)
-                    .font(.system(size: 9.5, design: .monospaced))
-                    .foregroundStyle(DesignTokens.inkSecondary)
+                    .font(DesignTokens.Typography.code)
+                    .foregroundStyle(Color.secondary)
+                    .lineLimit(2)
+                    .truncationMode(.middle)
                     .fixedSize(horizontal: false, vertical: true)
 
                 Spacer(minLength: 0)
 
                 Button {
-                    let text = server.serverUrl ?? server.summary
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(text, forType: .string)
-                    withAnimation(DesignTokens.snappySpring) { isCopied = true }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
-                        withAnimation(DesignTokens.snappySpring) { isCopied = false }
-                    }
+                    copyEndpoint()
                 } label: {
                     Image(systemName: isCopied ? "checkmark" : "doc.on.doc")
-                        .font(.system(size: 9.5))
-                        .foregroundStyle(isCopied ? DesignTokens.Colors.statusSuccess : DesignTokens.inkTertiary)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(isCopied ? Color(nsColor: .systemGreen) : Color.secondary)
+                        .frame(width: 22, height: 22)
                 }
                 .buttonStyle(.plain)
                 .help("Copy server endpoint")
                 .accessibilityLabel("Copy endpoint for \(server.name)")
             }
-            .padding(DesignTokens.Spacing.xxs)
-            .background(DesignTokens.surfaceContainerLowest)
-            .clipShape(RoundedRectangle(cornerRadius: 4))
+            .padding(.horizontal, DesignTokens.Spacing.xs)
+            .padding(.vertical, DesignTokens.Spacing.xxs)
+            .background(Color(nsColor: .controlBackgroundColor))
+            .clipShape(RoundedRectangle(cornerRadius: DesignTokens.CornerRadius.xs, style: .continuous))
 
-            if let health = state.mcpHealthByServerId[server.id],
-               health.state == .error || health.state == .warning {
+            if let health = healthStatus, health.state == .error || health.state == .warning {
+                let alertColor = health.state == .error ? Color(nsColor: .systemRed) : Color(nsColor: .systemOrange)
+                let alertBg = health.state == .error ? DesignTokens.Colors.statusErrorBg : DesignTokens.Colors.statusWarningBg
+
                 HStack(alignment: .top, spacing: DesignTokens.Spacing.xxs) {
                     Image(systemName: health.state == .error ? "xmark.octagon.fill" : "exclamationmark.triangle.fill")
-                        .font(.system(size: 9.5))
-                        .foregroundStyle(health.state == .error ? DesignTokens.Colors.statusError : DesignTokens.tierOrange)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(alertColor)
+                        .accessibilityHidden(true)
+
                     Text("\(health.summary): \(health.detail)")
-                        .font(.system(size: 9.5))
-                        .foregroundStyle(health.state == .error ? DesignTokens.Colors.statusError : DesignTokens.tierOrange)
+                        .font(DesignTokens.Typography.meta)
+                        .foregroundStyle(alertColor)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                .padding(.horizontal, DesignTokens.Spacing.xs)
+                .padding(.vertical, DesignTokens.Spacing.xxs)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(alertBg)
+                .clipShape(RoundedRectangle(cornerRadius: DesignTokens.CornerRadius.xs, style: .continuous))
             }
 
             HStack(spacing: DesignTokens.Spacing.xs) {
@@ -240,37 +302,46 @@ public struct MenuBarServerRow: View {
                     Button {
                         state.demoteGlobalResourceToProjects(kind: .mcp, id: server.id, projectIds: [pId])
                     } label: {
-                        Label("Move to Project-only", systemImage: "arrow.down.right.circle")
-                            .font(.system(size: 9.5, weight: .medium))
+                        Label("Project-only", systemImage: "arrow.down.right.circle")
+                            .font(DesignTokens.Typography.metaMedium)
                     }
                     .buttonStyle(.bordered)
-                    .controlSize(.mini)
+                    .controlSize(.small)
                     .help("Remove \(server.name) from Global Core and keep enabled only in \(project?.name ?? "this project")")
+                    .accessibilityLabel("Move \(server.name) to Project-only")
                 }
 
                 Button {
-                    state.navigationSelection = .masterVault
+                    state.navigationSelection = .libraryMCPs
                     WindowRouter.triggerOpen()
                 } label: {
-                    Label("Control Center", systemImage: "macwindow")
-                        .font(.system(size: 9.5, weight: .medium))
+                    Label("Edit", systemImage: "pencil")
+                        .font(DesignTokens.Typography.metaMedium)
                 }
                 .buttonStyle(.bordered)
-                .controlSize(.mini)
-                .help("Open \(server.name) in Control Center Master Vault")
+                .controlSize(.small)
+                .help("Edit \(server.name) in Control Center")
+                .accessibilityLabel("Edit \(server.name)")
+
+                Spacer(minLength: 0)
             }
         }
-        .padding(.leading, 14)
-        .padding(.bottom, DesignTokens.Spacing.xxs)
+        .padding(.horizontal, DesignTokens.Spacing.xs)
+        .padding(.vertical, DesignTokens.Spacing.xs)
     }
 
-    private var serverSubtitle: String {
-        let base = server.displayEndpoint
-        if isInheritedGlobal {
-            return "Inherited • \(base)"
+    private func copyEndpoint() {
+        let text = server.serverUrl ?? server.summary
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        withAnimation(DesignTokens.snappySpring) { isCopied = true }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_400_000_000)
+            withAnimation(DesignTokens.snappySpring) { isCopied = false }
         }
-        return base
     }
+
+    // MARK: - Toggle Control (ADR-0001 Parity)
 
     @ViewBuilder
     private var toggleControl: some View {
@@ -287,6 +358,7 @@ public struct MenuBarServerRow: View {
             .toggleStyle(.switch)
             .controlSize(.mini)
             .help("Disable \(server.name) in Global Core (applies to all workspaces)")
+            .accessibilityLabel("Toggle \(server.name) globally")
         } else if let pId = projectId {
             Toggle("", isOn: Binding(
                 get: { isProjectEnabled },
@@ -295,7 +367,10 @@ public struct MenuBarServerRow: View {
             .labelsHidden()
             .toggleStyle(.switch)
             .controlSize(.mini)
-            .help(isProjectEnabled ? "Disable \(server.name) for this project" : "Enable \(server.name) for project \(project?.name ?? "")")
+            .help(isProjectEnabled
+                ? "Disable \(server.name) for this project"
+                : "Enable \(server.name) for \(project?.name ?? "this project")")
+            .accessibilityLabel("Toggle \(server.name) for project")
         } else {
             Toggle("", isOn: Binding(
                 get: { isGlobal },
@@ -304,7 +379,36 @@ public struct MenuBarServerRow: View {
             .labelsHidden()
             .toggleStyle(.switch)
             .controlSize(.mini)
-            .help(isGlobal ? "Disable \(server.name) in Global Core" : "Enable \(server.name) in Global Core")
+            .help(isGlobal
+                ? "Disable \(server.name) in Global Core"
+                : "Enable \(server.name) in Global Core")
+            .accessibilityLabel("Toggle \(server.name) in Global Core")
+        }
+    }
+
+    @ViewBuilder
+    private var contextMenuContent: some View {
+        Button {
+            copyEndpoint()
+        } label: {
+            Label("Copy Endpoint", systemImage: "doc.on.doc")
+        }
+
+        if isInheritedGlobal, let pId = projectId {
+            Button {
+                state.demoteGlobalResourceToProjects(kind: .mcp, id: server.id, projectIds: [pId])
+            } label: {
+                Label("Move to Project-only", systemImage: "arrow.down.right.circle")
+            }
+        }
+
+        Divider()
+
+        Button {
+            state.navigationSelection = .libraryMCPs
+            WindowRouter.triggerOpen()
+        } label: {
+            Label("Edit in Control Center", systemImage: "pencil")
         }
     }
 }

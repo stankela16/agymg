@@ -53,32 +53,37 @@ public struct MenuBarSkillRow: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: DesignTokens.Spacing.xxs) {
+        VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: DesignTokens.Spacing.xs) {
                 rowHeaderButton
-                toggleControl
+                trailingMetadataAndToggle
             }
+            .padding(.horizontal, DesignTokens.Spacing.xs)
+            .frame(minHeight: DesignTokens.Dimensions.rowHeight)
 
             if isExpanded {
+                Divider()
+                    .background(Color(nsColor: .separatorColor).opacity(0.6))
+                    .padding(.horizontal, DesignTokens.Spacing.xs)
+
                 expandedDetailView
             }
         }
-        .padding(.horizontal, DesignTokens.Spacing.xs)
-        .padding(.vertical, DesignTokens.Spacing.xxs)
-        .background(isExpanded ? DesignTokens.surfaceContainerLow : (isHovered ? DesignTokens.surfaceContainerHigh : Color.clear))
-        .clipShape(RoundedRectangle(cornerRadius: 6))
-        .overlay(
-            RoundedRectangle(cornerRadius: 6)
-                .strokeBorder(isExpanded ? DesignTokens.cardBorder : Color.clear, lineWidth: 0.75)
-        )
+        .highDensityRowSurface(isHovered: isHovered, isSelected: isExpanded)
         .contentShape(Rectangle())
         .onHover { isHovered = $0 }
+        .contextMenu {
+            contextMenuContent
+        }
         .task(id: isExpanded) {
             if isExpanded {
                 state.loadSkillPreviewIfNeeded(for: skill)
             }
         }
+        .accessibilityElement(children: .contain)
     }
+
+    // MARK: - Single-Line Header
 
     @ViewBuilder
     private var rowHeaderButton: some View {
@@ -87,8 +92,8 @@ public struct MenuBarSkillRow: View {
                 headerRowLabel
             }
             .buttonStyle(.plain)
-            .help(isExpanded ? "Collapse \(skill.name) details" : "Inspect \(skill.name) instructions before toggling")
-            .accessibilityLabel("\(skill.name), \(isExpanded ? "collapse details" : "show details")")
+            .help(isExpanded ? "Collapse \(skill.name) details" : "Inspect \(skill.name) instructions and footprint")
+            .accessibilityLabel("\(skill.name), \(isExpanded ? "collapse details" : "inspect details")")
         } else {
             headerRowLabel
         }
@@ -97,130 +102,142 @@ public struct MenuBarSkillRow: View {
     private var headerRowLabel: some View {
         HStack(spacing: DesignTokens.Spacing.xs) {
             Circle()
-                .fill(isEnabled ? DesignTokens.Colors.statusSuccess : DesignTokens.inkTertiary.opacity(0.4))
-                .frame(width: 6, height: 6)
+                .fill(isEnabled ? Color(nsColor: .systemGreen) : Color(nsColor: .tertiaryLabelColor).opacity(0.5))
+                .frame(width: DesignTokens.Dimensions.statusDotSize, height: DesignTokens.Dimensions.statusDotSize)
+                .accessibilityHidden(true)
 
-            VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: DesignTokens.Spacing.xxs) {
-                    Text(skill.name)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(DesignTokens.ink)
-                        .lineLimit(1)
+            Text(skill.name)
+                .font(DesignTokens.Typography.rowTitleCompact)
+                .foregroundStyle(isEnabled ? Color.primary : Color.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
 
-                    if isLocalProjectSkill {
-                        Text("LOCAL")
-                            .font(.system(size: 8, weight: .bold, design: .monospaced))
-                            .foregroundStyle(DesignTokens.secondary)
-                            .padding(.horizontal, DesignTokens.Spacing.xxs)
-                            .padding(.vertical, 1)
-                            .background(DesignTokens.secondary.opacity(0.12))
-                            .clipShape(Capsule())
-                            .help("Local project skill in .agents/skills")
-                    } else if isInheritedGlobal {
-                        Text("GLOBAL")
-                            .font(.system(size: 8, weight: .bold, design: .monospaced))
-                            .foregroundStyle(DesignTokens.tierOrange)
-                            .padding(.horizontal, DesignTokens.Spacing.xxs)
-                            .padding(.vertical, 1)
-                            .background(DesignTokens.tierOrange.opacity(0.12))
-                            .clipShape(Capsule())
-                            .help("Inherited from Global Core (active across all workspaces)")
-                    } else if projectId != nil && isProjectEnabled {
-                        Text("PROJECT")
-                            .font(.system(size: 8, weight: .bold, design: .monospaced))
-                            .foregroundStyle(DesignTokens.secondary)
-                            .padding(.horizontal, DesignTokens.Spacing.xxs)
-                            .padding(.vertical, 1)
-                            .background(DesignTokens.secondary.opacity(0.12))
-                            .clipShape(Capsule())
-                            .help("Locally enabled for this project")
-                    }
-
-                    if onToggleExpand != nil && (isHovered || isExpanded) {
-                        Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 8, weight: .bold))
-                            .foregroundStyle(DesignTokens.inkTertiary)
-                    }
-
-                    if isEnabled, !isLocalProjectSkill, state.contextUsage.scannedSessionsCount > 0 {
-                        let stats = state.contextUsage.skillStats(for: skill.id)
-                        let calls = projectId.map { stats.calls(inProject: $0) } ?? stats.totalCalls30d
-                        Text("\(calls)x")
-                            .font(.system(size: 8, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(calls == 0 ? DesignTokens.tierOrange : DesignTokens.inkTertiary)
-                            .padding(.horizontal, 4)
-                            .padding(.vertical, 1)
-                            .background(calls == 0 ? DesignTokens.tierOrange.opacity(0.12) : DesignTokens.surfaceContainer)
-                            .clipShape(Capsule())
-                            .help(calls == 0
-                                  ? "Dormant: 0 invocations in the last 30 days (\(stats.totalCalls30d)x across all projects)"
-                                  : "\(calls) invocations in the last 30 days")
-                    }
-                }
-
-                if !isExpanded {
-                    Text(skillSubtitle)
-                        .font(.system(size: 10))
-                        .foregroundStyle(DesignTokens.inkTertiary)
-                        .lineLimit(1)
-                }
+            if onToggleExpand != nil && (isHovered || isExpanded) {
+                Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .imageScale(.small)
+                    .foregroundStyle(Color(nsColor: .tertiaryLabelColor))
+                    .accessibilityHidden(true)
             }
 
-            Spacer(minLength: 0)
+            Spacer(minLength: DesignTokens.Spacing.xxs)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
     }
 
-    private var expandedDetailView: some View {
-        VStack(alignment: .leading, spacing: DesignTokens.Spacing.xxs) {
-            HStack(spacing: DesignTokens.Spacing.xxs) {
-                Text(skill.category)
-                    .font(.system(size: 8.5, weight: .bold, design: .monospaced))
-                    .foregroundStyle(DesignTokens.secondary)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1.5)
-                    .background(DesignTokens.storeBlueTint)
-                    .clipShape(Capsule())
+    private var trailingMetadataAndToggle: some View {
+        HStack(spacing: DesignTokens.Spacing.xxs) {
+            scopeBadge
 
-                Text(skill.id)
-                    .font(.system(size: 9, design: .monospaced))
-                    .foregroundStyle(DesignTokens.inkTertiary)
-                    .lineLimit(1)
+            if isEnabled, !isLocalProjectSkill, state.contextUsage.scannedSessionsCount > 0 {
+                let stats = state.contextUsage.skillStats(for: skill.id)
+                let calls = projectId.map { stats.calls(inProject: $0) } ?? stats.totalCalls30d
+                Text("\(calls)x")
+                    .font(DesignTokens.Typography.metaMonospaced)
+                    .monospacedDigit()
+                    .foregroundStyle(calls == 0 ? Color(nsColor: .systemOrange) : Color.secondary)
+                    .padding(.horizontal, calls == 0 ? DesignTokens.Spacing.xxs : 2)
+                    .padding(.vertical, 2)
+                    .background(calls == 0 ? Color(nsColor: .systemOrange).opacity(0.12) : Color.clear)
+                    .clipShape(RoundedRectangle(cornerRadius: DesignTokens.CornerRadius.xs, style: .continuous))
+                    .fixedSize()
+                    .help(calls == 0
+                        ? "Dormant: 0 invocations in the last 30 days (\(stats.totalCalls30d)x across all projects)"
+                        : "\(calls) \(calls == 1 ? "invocation" : "invocations") in the last 30 days")
+                    .accessibilityLabel(calls == 0 ? "Dormant, 0 invocations in 30 days" : "\(calls) invocations in 30 days")
+            }
+
+            toggleControl
+        }
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    @ViewBuilder
+    private var scopeBadge: some View {
+        if isLocalProjectSkill {
+            Text("LOCAL")
+                .font(DesignTokens.Typography.metaMonospaced)
+                .foregroundStyle(Color(nsColor: .systemGreen))
+                .padding(.horizontal, DesignTokens.Spacing.xxs)
+                .padding(.vertical, 2)
+                .background(Color(nsColor: .systemGreen).opacity(0.12))
+                .clipShape(RoundedRectangle(cornerRadius: DesignTokens.CornerRadius.xs, style: .continuous))
+                .fixedSize()
+                .help("Committed repository skill inside .agents/skills or .claude/skills")
+        } else if isInheritedGlobal {
+            Text("GLOBAL")
+                .font(DesignTokens.Typography.metaMonospaced)
+                .foregroundStyle(Color(nsColor: .systemOrange))
+                .padding(.horizontal, DesignTokens.Spacing.xxs)
+                .padding(.vertical, 2)
+                .background(Color(nsColor: .systemOrange).opacity(0.12))
+                .clipShape(RoundedRectangle(cornerRadius: DesignTokens.CornerRadius.xs, style: .continuous))
+                .fixedSize()
+                .help("Inherited from Global Core (active across all workspaces)")
+        } else if projectId != nil && isProjectEnabled {
+            Text("PROJ")
+                .font(DesignTokens.Typography.metaMonospaced)
+                .foregroundStyle(Color.accentColor)
+                .padding(.horizontal, DesignTokens.Spacing.xxs)
+                .padding(.vertical, 2)
+                .background(Color.accentColor.opacity(0.12))
+                .clipShape(RoundedRectangle(cornerRadius: DesignTokens.CornerRadius.xs, style: .continuous))
+                .fixedSize()
+                .help("Enabled locally for this project")
+        }
+    }
+
+    // MARK: - Inline Detail Tray
+
+    private var expandedDetailView: some View {
+        let footprint = state.contextUsage.skillFootprint(for: skill.id)
+
+        return VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
+            HStack(spacing: DesignTokens.Spacing.xs) {
+                Text(skill.category)
+                    .font(DesignTokens.Typography.metaMedium)
+                    .foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, DesignTokens.Spacing.xxs)
+                    .padding(.vertical, 2)
+                    .background(Color.accentColor.opacity(0.12))
+                    .clipShape(RoundedRectangle(cornerRadius: DesignTokens.CornerRadius.xs, style: .continuous))
 
                 Spacer(minLength: 0)
 
-                let fp = state.contextUsage.skillFootprint(for: skill.id)
-                if fp.antigravityStartupTokens > 0 {
-                    Text("~\(ResourceFootprint.formatTokens(fp.antigravityStartupTokens)) / ~\(ResourceFootprint.formatTokens(fp.onDemandTokens)) tok")
-                        .font(.system(size: 8.5, weight: .medium, design: .monospaced))
-                        .foregroundStyle(DesignTokens.inkTertiary)
-                        .help("Startup frontmatter: ~\(fp.antigravityStartupTokens) tok · Full SKILL.md on demand: ~\(fp.onDemandTokens) tok")
+                if footprint.antigravityStartupTokens > 0 {
+                    Text("~\(ResourceFootprint.formatTokens(footprint.antigravityStartupTokens)) / ~\(ResourceFootprint.formatTokens(footprint.onDemandTokens)) tok")
+                        .font(DesignTokens.Typography.metaMonospaced)
+                        .foregroundStyle(Color.secondary)
+                        .help("Startup frontmatter: ~\(footprint.antigravityStartupTokens) tok · Full SKILL.md on demand: ~\(footprint.onDemandTokens) tok")
                 }
             }
 
             if !skill.description.isEmpty {
                 Text(skill.description)
-                    .font(.system(size: 10))
-                    .foregroundStyle(DesignTokens.ink)
+                    .font(DesignTokens.Typography.meta)
+                    .foregroundStyle(Color.primary)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
             if let preview = state.skillPreviews[skill.id], !preview.isEmpty, preview != skill.description {
                 Text(preview)
-                    .font(.system(size: 9.5))
-                    .foregroundStyle(DesignTokens.inkSecondary)
+                    .font(DesignTokens.Typography.meta)
+                    .foregroundStyle(Color.secondary)
+                    .lineLimit(4)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(DesignTokens.Spacing.xxs)
+                    .padding(.horizontal, DesignTokens.Spacing.xs)
+                    .padding(.vertical, DesignTokens.Spacing.xxs)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(DesignTokens.surfaceContainerLowest)
-                    .clipShape(RoundedRectangle(cornerRadius: 4))
+                    .background(Color(nsColor: .controlBackgroundColor))
+                    .clipShape(RoundedRectangle(cornerRadius: DesignTokens.CornerRadius.xs, style: .continuous))
             } else if state.skillPreviews[skill.id] == nil {
-                HStack(spacing: DesignTokens.Spacing.xxs) {
+                HStack(spacing: DesignTokens.Spacing.xs) {
                     ProgressView()
                         .controlSize(.mini)
                     Text("Loading SKILL.md preview…")
-                        .font(.system(size: 9.5))
-                        .foregroundStyle(DesignTokens.inkTertiary)
+                        .font(DesignTokens.Typography.meta)
+                        .foregroundStyle(Color.secondary)
                 }
             }
 
@@ -230,51 +247,44 @@ public struct MenuBarSkillRow: View {
                         state.demoteGlobalResourceToProjects(kind: .skill, id: skill.id, projectIds: [pId])
                     } label: {
                         Label("Project-only", systemImage: "arrow.down.right.circle")
-                            .font(.system(size: 9.5, weight: .semibold))
+                            .font(DesignTokens.Typography.metaMedium)
                     }
                     .buttonStyle(.bordered)
-                    .controlSize(.mini)
+                    .controlSize(.small)
                     .help("Remove \(skill.name) from Global Core and keep enabled only in \(project?.name ?? "this project")")
+                    .accessibilityLabel("Move \(skill.name) to Project-only")
                 }
 
                 Button {
                     state.openSkillInControlCenter(skill)
                 } label: {
-                    Label("Edit SKILL.md", systemImage: "doc.text")
-                        .font(.system(size: 9.5, weight: .semibold))
+                    Label("Edit", systemImage: "pencil")
+                        .font(DesignTokens.Typography.metaMedium)
                 }
                 .buttonStyle(.bordered)
-                .controlSize(.mini)
-                .help("Open full SKILL.md in Control Center editor")
+                .controlSize(.small)
+                .help("Edit SKILL.md in Control Center")
+                .accessibilityLabel("Edit \(skill.name)")
 
                 Button {
                     NSWorkspace.shared.selectFile(skill.path, inFileViewerRootedAtPath: "")
                 } label: {
-                    Label("Finder", systemImage: "folder")
-                        .font(.system(size: 9.5, weight: .medium))
+                    Image(systemName: "folder")
+                        .font(.system(size: 11, weight: .medium))
                 }
                 .buttonStyle(.bordered)
-                .controlSize(.mini)
-                .help("Reveal skill directory in Finder")
+                .controlSize(.small)
+                .help("Reveal \(skill.name) folder in Finder")
+                .accessibilityLabel("Reveal \(skill.name) in Finder")
 
                 Spacer(minLength: 0)
             }
-            .padding(.top, 2)
         }
-        .padding(.leading, 14)
-        .padding(.bottom, DesignTokens.Spacing.xxs)
+        .padding(.horizontal, DesignTokens.Spacing.xs)
+        .padding(.vertical, DesignTokens.Spacing.xs)
     }
 
-    private var skillSubtitle: String {
-        let base = skill.description.isEmpty ? skill.category : skill.description
-        if isLocalProjectSkill {
-            return "Repo skill • \(base)"
-        }
-        if isInheritedGlobal {
-            return "Inherited • \(base)"
-        }
-        return base
-    }
+    // MARK: - Toggle Control (ADR-0001 Parity)
 
     @ViewBuilder
     private var toggleControl: some View {
@@ -284,7 +294,8 @@ public struct MenuBarSkillRow: View {
                 .toggleStyle(.switch)
                 .controlSize(.mini)
                 .disabled(true)
-                .help("\(skill.name) is a local skill committed inside the project repository")
+                .help("\(skill.name) is a local skill committed inside this repository")
+                .accessibilityLabel("\(skill.name) local repository skill")
         } else if isInheritedGlobal {
             Toggle("", isOn: Binding(
                 get: { true },
@@ -298,6 +309,7 @@ public struct MenuBarSkillRow: View {
             .toggleStyle(.switch)
             .controlSize(.mini)
             .help("Disable \(skill.name) in Global Core (applies to all workspaces)")
+            .accessibilityLabel("Toggle \(skill.name) globally")
         } else if let pId = projectId {
             Toggle("", isOn: Binding(
                 get: { isProjectEnabled },
@@ -306,7 +318,10 @@ public struct MenuBarSkillRow: View {
             .labelsHidden()
             .toggleStyle(.switch)
             .controlSize(.mini)
-            .help(isProjectEnabled ? "Disable \(skill.name) for this project" : "Enable \(skill.name) for project \(project?.name ?? "")")
+            .help(isProjectEnabled
+                ? "Disable \(skill.name) for this project"
+                : "Enable \(skill.name) for \(project?.name ?? "this project")")
+            .accessibilityLabel("Toggle \(skill.name) for project")
         } else {
             Toggle("", isOn: Binding(
                 get: { isGlobal },
@@ -315,10 +330,39 @@ public struct MenuBarSkillRow: View {
             .labelsHidden()
             .toggleStyle(.switch)
             .controlSize(.mini)
-            .help(isGlobal ? "Disable \(skill.name) in Global Core" : "Enable \(skill.name) in Global Core")
+            .help(isGlobal
+                ? "Disable \(skill.name) in Global Core"
+                : "Enable \(skill.name) in Global Core")
+            .accessibilityLabel("Toggle \(skill.name) in Global Core")
+        }
+    }
+
+    @ViewBuilder
+    private var contextMenuContent: some View {
+        Button {
+            state.openSkillInControlCenter(skill)
+        } label: {
+            Label("Edit SKILL.md", systemImage: "pencil")
+        }
+
+        Button {
+            NSWorkspace.shared.selectFile(skill.path, inFileViewerRootedAtPath: "")
+        } label: {
+            Label("Reveal in Finder", systemImage: "folder")
+        }
+
+        if isInheritedGlobal, let pId = projectId {
+            Divider()
+            Button {
+                state.demoteGlobalResourceToProjects(kind: .skill, id: skill.id, projectIds: [pId])
+            } label: {
+                Label("Move to Project-only", systemImage: "arrow.down.right.circle")
+            }
         }
     }
 }
+
+// MARK: - MenuBarPluginRow
 
 public struct MenuBarPluginRow: View {
     @Bindable var state: AppState
@@ -368,80 +412,32 @@ public struct MenuBarPluginRow: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: DesignTokens.Spacing.xxs) {
+        VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: DesignTokens.Spacing.xs) {
                 rowHeaderButton
-                toggleControl
+                trailingMetadataAndToggle
             }
+            .padding(.horizontal, DesignTokens.Spacing.xs)
+            .frame(minHeight: DesignTokens.Dimensions.rowHeight)
 
             if isExpanded {
-                VStack(alignment: .leading, spacing: DesignTokens.Spacing.xxs) {
-                    HStack(spacing: DesignTokens.Spacing.xxs) {
-                        if plugin.hasMCP {
-                            Text("Includes MCP")
-                                .font(.system(size: 8.5, weight: .bold, design: .monospaced))
-                                .foregroundStyle(DesignTokens.secondary)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1.5)
-                                .background(DesignTokens.storeBlueTint)
-                                .clipShape(Capsule())
-                        }
-                        if plugin.hasSkills {
-                            Text("Bundled Skills")
-                                .font(.system(size: 8.5, weight: .bold, design: .monospaced))
-                                .foregroundStyle(DesignTokens.tierOrange)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1.5)
-                                .background(DesignTokens.tierOrange.opacity(0.14))
-                                .clipShape(Capsule())
-                        }
-                        Spacer(minLength: 0)
-                    }
+                Divider()
+                    .background(Color(nsColor: .separatorColor).opacity(0.6))
+                    .padding(.horizontal, DesignTokens.Spacing.xs)
 
-                    Text(plugin.description.isEmpty ? "Managed plugin bundle in Master Vault." : plugin.description)
-                        .font(.system(size: 10))
-                        .foregroundStyle(DesignTokens.ink)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    HStack(spacing: DesignTokens.Spacing.xs) {
-                        if isInheritedGlobal, let pId = projectId {
-                            Button {
-                                state.demoteGlobalResourceToProjects(kind: .plugin, id: plugin.id, projectIds: [pId])
-                            } label: {
-                                Label("Move to Project-only", systemImage: "arrow.down.right.circle")
-                                    .font(.system(size: 9.5, weight: .medium))
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.mini)
-                            .help("Remove \(plugin.name) from Global Core and keep enabled only in \(project?.name ?? "this project")")
-                        }
-
-                        Button {
-                            NSWorkspace.shared.selectFile(plugin.path, inFileViewerRootedAtPath: "")
-                        } label: {
-                            Label("Reveal in Finder", systemImage: "folder")
-                                .font(.system(size: 9.5, weight: .medium))
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.mini)
-                        .help("Reveal plugin folder in Finder")
-                    }
-                }
-                .padding(.leading, 14)
-                .padding(.bottom, DesignTokens.Spacing.xxs)
+                expandedDetailView
             }
         }
-        .padding(.horizontal, DesignTokens.Spacing.xs)
-        .padding(.vertical, DesignTokens.Spacing.xxs)
-        .background(isExpanded ? DesignTokens.surfaceContainerLow : (isHovered ? DesignTokens.surfaceContainerHigh : Color.clear))
-        .clipShape(RoundedRectangle(cornerRadius: 6))
-        .overlay(
-            RoundedRectangle(cornerRadius: 6)
-                .strokeBorder(isExpanded ? DesignTokens.cardBorder : Color.clear, lineWidth: 0.75)
-        )
+        .highDensityRowSurface(isHovered: isHovered, isSelected: isExpanded)
         .contentShape(Rectangle())
         .onHover { isHovered = $0 }
+        .contextMenu {
+            contextMenuContent
+        }
+        .accessibilityElement(children: .contain)
     }
+
+    // MARK: - Single-Line Header
 
     @ViewBuilder
     private var rowHeaderButton: some View {
@@ -451,6 +447,7 @@ public struct MenuBarPluginRow: View {
             }
             .buttonStyle(.plain)
             .help(isExpanded ? "Collapse \(plugin.name) details" : "Inspect \(plugin.name) package contents")
+            .accessibilityLabel("\(plugin.name), \(isExpanded ? "collapse details" : "inspect details")")
         } else {
             headerLabel
         }
@@ -459,55 +456,177 @@ public struct MenuBarPluginRow: View {
     private var headerLabel: some View {
         HStack(spacing: DesignTokens.Spacing.xs) {
             Circle()
-                .fill(isEnabled ? DesignTokens.Colors.statusSuccess : DesignTokens.inkTertiary.opacity(0.4))
-                .frame(width: 6, height: 6)
+                .fill(isEnabled ? Color(nsColor: .systemGreen) : Color(nsColor: .tertiaryLabelColor).opacity(0.5))
+                .frame(width: DesignTokens.Dimensions.statusDotSize, height: DesignTokens.Dimensions.statusDotSize)
+                .accessibilityHidden(true)
 
-            VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: DesignTokens.Spacing.xxs) {
-                    Text(plugin.name)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(DesignTokens.ink)
-                        .lineLimit(1)
+            Text(plugin.name)
+                .font(DesignTokens.Typography.rowTitleCompact)
+                .foregroundStyle(isEnabled ? Color.primary : Color.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
 
-                    if isInheritedGlobal {
-                        Text("GLOBAL")
-                            .font(.system(size: 8, weight: .bold, design: .monospaced))
-                            .foregroundStyle(DesignTokens.tierOrange)
-                            .padding(.horizontal, DesignTokens.Spacing.xxs)
-                            .padding(.vertical, 1)
-                            .background(DesignTokens.tierOrange.opacity(0.12))
-                            .clipShape(Capsule())
-                            .help("Inherited from Global Core")
-                    } else if projectId != nil && isProjectEnabled {
-                        Text("PROJECT")
-                            .font(.system(size: 8, weight: .bold, design: .monospaced))
-                            .foregroundStyle(DesignTokens.secondary)
-                            .padding(.horizontal, DesignTokens.Spacing.xxs)
-                            .padding(.vertical, 1)
-                            .background(DesignTokens.secondary.opacity(0.12))
-                            .clipShape(Capsule())
-                            .help("Enabled for this project")
-                    }
+            if onToggleExpand != nil && (isHovered || isExpanded) {
+                Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .imageScale(.small)
+                    .foregroundStyle(Color(nsColor: .tertiaryLabelColor))
+                    .accessibilityHidden(true)
+            }
 
-                    if onToggleExpand != nil && (isHovered || isExpanded) {
-                        Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 8, weight: .bold))
-                            .foregroundStyle(DesignTokens.inkTertiary)
-                    }
+            Spacer(minLength: DesignTokens.Spacing.xxs)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+
+    private var trailingMetadataAndToggle: some View {
+        HStack(spacing: DesignTokens.Spacing.xxs) {
+            scopeBadge
+
+            if isEnabled, state.contextUsage.scannedSessionsCount > 0 {
+                let calls = resolvedPluginCalls30d
+                Text("\(calls)x")
+                    .font(DesignTokens.Typography.metaMonospaced)
+                    .monospacedDigit()
+                    .foregroundStyle(calls == 0 ? Color(nsColor: .systemOrange) : Color.secondary)
+                    .padding(.horizontal, calls == 0 ? DesignTokens.Spacing.xxs : 2)
+                    .padding(.vertical, 2)
+                    .background(calls == 0 ? Color(nsColor: .systemOrange).opacity(0.12) : Color.clear)
+                    .clipShape(RoundedRectangle(cornerRadius: DesignTokens.CornerRadius.xs, style: .continuous))
+                    .fixedSize()
+                    .help(calls == 0
+                        ? "Dormant: 0 calls in the last 30 days"
+                        : "\(calls) \(calls == 1 ? "call" : "calls") in the last 30 days")
+                    .accessibilityLabel(calls == 0 ? "Dormant, 0 calls in 30 days" : "\(calls) calls in 30 days")
+            }
+
+            toggleControl
+        }
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private var resolvedPluginCalls30d: Int {
+        let stats = state.contextUsage.pluginStats(for: plugin.id)
+        var calls = projectId.map { stats.calls(inProject: $0) } ?? stats.totalCalls30d
+        if calls == 0 {
+            for mcpId in state.contextUsage.bundledMCPIds(forPlugin: plugin.id) {
+                let sStats = state.contextUsage.mcpStats(for: mcpId)
+                calls += projectId.map { sStats.calls(inProject: $0) } ?? sStats.totalCalls30d
+            }
+        }
+        return calls
+    }
+
+    @ViewBuilder
+    private var scopeBadge: some View {
+        if isInheritedGlobal {
+            Text("GLOBAL")
+                .font(DesignTokens.Typography.metaMonospaced)
+                .foregroundStyle(Color(nsColor: .systemOrange))
+                .padding(.horizontal, DesignTokens.Spacing.xxs)
+                .padding(.vertical, 2)
+                .background(Color(nsColor: .systemOrange).opacity(0.12))
+                .clipShape(RoundedRectangle(cornerRadius: DesignTokens.CornerRadius.xs, style: .continuous))
+                .fixedSize()
+                .help("Inherited from Global Core")
+        } else if projectId != nil && isProjectEnabled {
+            Text("PROJ")
+                .font(DesignTokens.Typography.metaMonospaced)
+                .foregroundStyle(Color.accentColor)
+                .padding(.horizontal, DesignTokens.Spacing.xxs)
+                .padding(.vertical, 2)
+                .background(Color.accentColor.opacity(0.12))
+                .clipShape(RoundedRectangle(cornerRadius: DesignTokens.CornerRadius.xs, style: .continuous))
+                .fixedSize()
+                .help("Enabled locally for this project")
+        }
+    }
+
+    // MARK: - Inline Detail Tray
+
+    private var expandedDetailView: some View {
+        let footprint = state.contextUsage.pluginFootprint(for: plugin.id)
+
+        return VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
+            HStack(spacing: DesignTokens.Spacing.xs) {
+                if plugin.hasMCP {
+                    Text("MCP")
+                        .font(DesignTokens.Typography.metaMedium)
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.horizontal, DesignTokens.Spacing.xxs)
+                        .padding(.vertical, 2)
+                        .background(Color.accentColor.opacity(0.12))
+                        .clipShape(RoundedRectangle(cornerRadius: DesignTokens.CornerRadius.xs, style: .continuous))
                 }
-
-                if !isExpanded {
-                    Text(plugin.description)
-                        .font(.system(size: 10))
-                        .foregroundStyle(DesignTokens.inkTertiary)
-                        .lineLimit(1)
+                if plugin.hasSkills {
+                    Text("Skills")
+                        .font(DesignTokens.Typography.metaMedium)
+                        .foregroundStyle(Color(nsColor: .systemPurple))
+                        .padding(.horizontal, DesignTokens.Spacing.xxs)
+                        .padding(.vertical, 2)
+                        .background(Color(nsColor: .systemPurple).opacity(0.12))
+                        .clipShape(RoundedRectangle(cornerRadius: DesignTokens.CornerRadius.xs, style: .continuous))
+                }
+                Spacer(minLength: 0)
+                if footprint.claudeStartupTokens > 0 {
+                    let toolsPrefix = footprint.toolCount > 0 ? "\(footprint.toolCount)t · " : ""
+                    Text("\(toolsPrefix)~\(ResourceFootprint.formatTokens(footprint.claudeStartupTokens)) tok")
+                        .font(DesignTokens.Typography.metaMonospaced)
+                        .foregroundStyle(Color.secondary)
                 }
             }
 
-            Spacer(minLength: 0)
+            Text(plugin.description.isEmpty ? "Managed plugin bundle in Master Vault." : plugin.description)
+                .font(DesignTokens.Typography.meta)
+                .foregroundStyle(Color.primary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            HStack(spacing: DesignTokens.Spacing.xs) {
+                if isInheritedGlobal, let pId = projectId {
+                    Button {
+                        state.demoteGlobalResourceToProjects(kind: .plugin, id: plugin.id, projectIds: [pId])
+                    } label: {
+                        Label("Project-only", systemImage: "arrow.down.right.circle")
+                            .font(DesignTokens.Typography.metaMedium)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("Remove \(plugin.name) from Global Core and keep enabled only in \(project?.name ?? "this project")")
+                    .accessibilityLabel("Move \(plugin.name) to Project-only")
+                }
+
+                Button {
+                    state.navigationSelection = .libraryPlugins
+                    WindowRouter.triggerOpen()
+                } label: {
+                    Label("Edit", systemImage: "pencil")
+                        .font(DesignTokens.Typography.metaMedium)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("Open \(plugin.name) in Control Center")
+                .accessibilityLabel("Edit \(plugin.name)")
+
+                Button {
+                    NSWorkspace.shared.selectFile(plugin.path, inFileViewerRootedAtPath: "")
+                } label: {
+                    Image(systemName: "folder")
+                        .font(.system(size: 11, weight: .medium))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("Reveal \(plugin.name) folder in Finder")
+                .accessibilityLabel("Reveal \(plugin.name) in Finder")
+
+                Spacer(minLength: 0)
+            }
         }
-        .contentShape(Rectangle())
+        .padding(.horizontal, DesignTokens.Spacing.xs)
+        .padding(.vertical, DesignTokens.Spacing.xs)
     }
+
+    // MARK: - Toggle Control (ADR-0001 Parity)
 
     @ViewBuilder
     private var toggleControl: some View {
@@ -524,6 +643,7 @@ public struct MenuBarPluginRow: View {
             .toggleStyle(.switch)
             .controlSize(.mini)
             .help("Disable \(plugin.name) in Global Core (applies to all workspaces)")
+            .accessibilityLabel("Toggle \(plugin.name) globally")
         } else if let pId = projectId {
             Toggle("", isOn: Binding(
                 get: { isProjectEnabled },
@@ -532,7 +652,10 @@ public struct MenuBarPluginRow: View {
             .labelsHidden()
             .toggleStyle(.switch)
             .controlSize(.mini)
-            .help(isProjectEnabled ? "Disable \(plugin.name) for this project" : "Enable \(plugin.name) for project \(project?.name ?? "")")
+            .help(isProjectEnabled
+                ? "Disable \(plugin.name) for this project"
+                : "Enable \(plugin.name) for \(project?.name ?? "this project")")
+            .accessibilityLabel("Toggle \(plugin.name) for project")
         } else {
             Toggle("", isOn: Binding(
                 get: { isGlobal },
@@ -541,7 +664,35 @@ public struct MenuBarPluginRow: View {
             .labelsHidden()
             .toggleStyle(.switch)
             .controlSize(.mini)
-            .help(isGlobal ? "Disable \(plugin.name) in Global Core" : "Enable \(plugin.name) in Global Core")
+            .help(isGlobal
+                ? "Disable \(plugin.name) in Global Core"
+                : "Enable \(plugin.name) in Global Core")
+            .accessibilityLabel("Toggle \(plugin.name) in Global Core")
+        }
+    }
+
+    @ViewBuilder
+    private var contextMenuContent: some View {
+        Button {
+            state.navigationSelection = .libraryPlugins
+            WindowRouter.triggerOpen()
+        } label: {
+            Label("Open in Control Center", systemImage: "macwindow")
+        }
+
+        Button {
+            NSWorkspace.shared.selectFile(plugin.path, inFileViewerRootedAtPath: "")
+        } label: {
+            Label("Reveal in Finder", systemImage: "folder")
+        }
+
+        if isInheritedGlobal, let pId = projectId {
+            Divider()
+            Button {
+                state.demoteGlobalResourceToProjects(kind: .plugin, id: plugin.id, projectIds: [pId])
+            } label: {
+                Label("Move to Project-only", systemImage: "arrow.down.right.circle")
+            }
         }
     }
 }
