@@ -9,7 +9,11 @@ public struct ProjectAuditService: Sendable {
         self.init()
     }
 
-    public func audit(project: ProjectProfile) -> ProjectSafetyAudit {
+    public func audit(
+        project: ProjectProfile,
+        servers: [MCPServerDefinition] = [],
+        plugins: [PluginDefinition] = []
+    ) -> ProjectSafetyAudit {
         let pathItem = auditPath(project: project)
         guard pathItem.status != .failed else {
             return ProjectSafetyAudit(
@@ -36,7 +40,7 @@ public struct ProjectAuditService: Sendable {
         }
 
         let gitignoreItem = auditGitignore(project: project)
-        let manifestItem = auditManifest(project: project)
+        let manifestItem = auditManifest(project: project, servers: servers, plugins: plugins)
         let symlinkItem = auditSymlinks(project: project)
 
         return ProjectSafetyAudit(
@@ -132,21 +136,49 @@ public struct ProjectAuditService: Sendable {
         }
     }
 
-    public func auditManifest(project: ProjectProfile) -> ProjectSafetyAudit.AuditItem {
+    public func expectedStandaloneMCPServerIds(
+        for project: ProjectProfile,
+        servers: [MCPServerDefinition] = [],
+        plugins: [PluginDefinition] = []
+    ) -> Set<String> {
+        let projectURL = URL(fileURLWithPath: project.path)
+        let bundledIndex = resolveProjectBundledMCPIndex(
+            project: project,
+            projectURL: projectURL,
+            plugins: plugins
+        )
+        let serverMap = Dictionary(uniqueKeysWithValues: servers.map { ($0.id, $0) })
+        return project.enabledMCPServerIds.filter { serverId in
+            guard PathConstants.isSafeResourceId(serverId) else { return false }
+            return bundledIndex.conflictingPluginId(for: serverId, server: serverMap[serverId]) == nil
+        }
+    }
+
+    public func auditManifest(
+        project: ProjectProfile,
+        servers: [MCPServerDefinition] = [],
+        plugins: [PluginDefinition] = []
+    ) -> ProjectSafetyAudit.AuditItem {
         let projectURL = URL(fileURLWithPath: project.path)
         let pluginDir = projectURL.appendingPathComponent(".agents/plugins/agy-manager", isDirectory: true)
         let manifestURL = pluginDir.appendingPathComponent("mcp_config.json")
 
-        if project.enabledMCPServerIds.isEmpty {
+        let expectedServerIds = expectedStandaloneMCPServerIds(
+            for: project,
+            servers: servers,
+            plugins: plugins
+        )
+
+        if expectedServerIds.isEmpty {
             if fileManager.fileExists(atPath: manifestURL.path) {
                 if let data = try? Data(contentsOf: manifestURL),
                    let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                   let servers = json["mcpServers"] as? [String: Any],
-                   !servers.isEmpty {
+                   let diskServers = json["mcpServers"] as? [String: Any],
+                   !diskServers.isEmpty {
                     return ProjectSafetyAudit.AuditItem(
                         id: "manifest",
                         title: "Runtime Manifest",
-                        detail: "Stale manifest contains \(servers.count) servers while profile is empty",
+                        detail: "Stale manifest contains \(diskServers.count) servers while profile is empty",
                         status: .warning
                     )
                 }
@@ -178,7 +210,7 @@ public struct ProjectAuditService: Sendable {
         }
 
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let servers = json["mcpServers"] as? [String: Any] else {
+              let diskServers = json["mcpServers"] as? [String: Any] else {
             return ProjectSafetyAudit.AuditItem(
                 id: "manifest",
                 title: "Runtime Manifest",
@@ -187,8 +219,8 @@ public struct ProjectAuditService: Sendable {
             )
         }
 
-        let diskServerKeys = Set(servers.keys)
-        if diskServerKeys == project.enabledMCPServerIds {
+        let diskServerKeys = Set(diskServers.keys)
+        if diskServerKeys == expectedServerIds {
             return ProjectSafetyAudit.AuditItem(
                 id: "manifest",
                 title: "Runtime Manifest",
@@ -196,8 +228,8 @@ public struct ProjectAuditService: Sendable {
                 status: .passed
             )
         } else {
-            let missing = project.enabledMCPServerIds.subtracting(diskServerKeys)
-            let extra = diskServerKeys.subtracting(project.enabledMCPServerIds)
+            let missing = expectedServerIds.subtracting(diskServerKeys).sorted()
+            let extra = diskServerKeys.subtracting(expectedServerIds).sorted()
             var diff: [String] = []
             if !missing.isEmpty { diff.append("missing: \(missing.joined(separator: ", "))") }
             if !extra.isEmpty { diff.append("extra: \(extra.joined(separator: ", "))") }
@@ -214,14 +246,14 @@ public struct ProjectAuditService: Sendable {
         let projectURL = URL(fileURLWithPath: project.path)
 
         var brokenLinks: [String] = []
-        for relDir in [".agents/skills", ".agents/plugins"] {
+        for relDir in [".agents/skills", ".agents/plugins", ".claude/skills"] {
             let dir = projectURL.appendingPathComponent(relDir, isDirectory: true)
             if fileManager.fileExists(atPath: dir.path),
                let files = try? fileManager.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
-                for file in files {
+                for file in files.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
                     if (try? fileManager.destinationOfSymbolicLink(atPath: file.path)) != nil,
                        !fileManager.fileExists(atPath: file.path) {
-                        brokenLinks.append(file.lastPathComponent)
+                        brokenLinks.append("\(relDir)/\(file.lastPathComponent)")
                     }
                 }
             }
@@ -277,6 +309,72 @@ public struct ProjectAuditService: Sendable {
             title: "Asset Symlinks",
             detail: "All workspace assets and manifests valid",
             status: .passed
+        )
+    }
+
+    // MARK: - Helpers
+
+    private func resolveProjectBundledMCPIndex(
+        project: ProjectProfile,
+        projectURL: URL,
+        plugins: [PluginDefinition]
+    ) -> PluginBundledMCPIndex {
+        guard !project.enabledPluginIds.isEmpty else {
+            return .empty
+        }
+
+        var byServerId: [String: String] = [:]
+        var byURL: [String: String] = [:]
+
+        if !plugins.isEmpty {
+            let base = PluginScannerService.bundledMCPIndex(
+                for: plugins,
+                enabledPluginIds: project.enabledPluginIds
+            )
+            byServerId = base.pluginIdByServerId
+            byURL = base.pluginIdByNormalizedURL
+        }
+
+        // Fallback/supplement directly from disk so 1-argument `audit(project:)` callers also exclude
+        // MCPs bundled inside enabled plugins in the Vault or `<project>/.agents/plugins/`.
+        let vaultPluginsDir = PathConstants.vaultPluginsDirectory
+        let projectPluginsDir = projectURL.appendingPathComponent(".agents/plugins", isDirectory: true)
+        let globalPluginsDir = PathConstants.globalPluginsDirectory
+
+        for pluginId in project.enabledPluginIds.sorted()
+        where PathConstants.isSafeResourceId(pluginId) && pluginId != "agy-manager" {
+            let candidateDirs = [
+                vaultPluginsDir.appendingPathComponent(pluginId, isDirectory: true),
+                projectPluginsDir.appendingPathComponent(pluginId, isDirectory: true),
+                globalPluginsDir.appendingPathComponent(pluginId, isDirectory: true)
+            ]
+            for dir in candidateDirs {
+                let mcpFile = dir.appendingPathComponent("mcp_config.json")
+                guard let data = try? Data(contentsOf: mcpFile),
+                      let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let servers = json["mcpServers"] as? [String: Any] else {
+                    continue
+                }
+                for (serverId, rawValue) in servers.sorted(by: { $0.key < $1.key }) {
+                    guard PathConstants.isSafeResourceId(serverId) else { continue }
+                    if byServerId[serverId] == nil {
+                        byServerId[serverId] = pluginId
+                    }
+                    if let rawDict = rawValue as? [String: Any],
+                       let rawURL = (rawDict["serverUrl"] as? String) ?? (rawDict["url"] as? String) {
+                        let normalized = SyncEngine.normalizeServerURL(rawURL).lowercased()
+                        if !normalized.isEmpty && byURL[normalized] == nil {
+                            byURL[normalized] = pluginId
+                        }
+                    }
+                }
+                break
+            }
+        }
+
+        return PluginBundledMCPIndex(
+            pluginIdByServerId: byServerId,
+            pluginIdByNormalizedURL: byURL
         )
     }
 }
