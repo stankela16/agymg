@@ -4,10 +4,11 @@ set -euo pipefail
 # agymg Installer
 # Supports two modes:
 #   1. Local repo mode: ./Scripts/install.sh (when invoked inside a cloned repository)
-#   2. Remote 1-liner:  curl -fsSL https://raw.githubusercontent.com/stankela16/agymg/v1.0.1/Scripts/install.sh | bash
+#   2. Remote 1-liner:  curl -fsSL https://raw.githubusercontent.com/stankela16/agymg/v2.0.0/Scripts/install.sh | bash
 
 REPO_URL="${AGYMG_REPO_URL:-https://github.com/stankela16/agymg.git}"
-REF="${AGYMG_REF:-v1.0.1}"
+REF="${AGYMG_REF:-v2.0.0}"
+BUNDLE_ID="com.nikolastanojevic.agymg"
 
 if ! command -v swift >/dev/null 2>&1; then
   echo "Error: Swift toolchain not found. Install Xcode 16+ or Xcode Command Line Tools 16+ first:" >&2
@@ -28,9 +29,13 @@ if [[ -n "${BASH_SOURCE[0]:-}" && -f "${BASH_SOURCE[0]}" ]]; then
 fi
 
 CLEANUP_TMP=""
+STAGE_OUT=""
 cleanup() {
   if [[ -n "$CLEANUP_TMP" && -d "$CLEANUP_TMP" ]]; then
     rm -rf "$CLEANUP_TMP"
+  fi
+  if [[ -n "$STAGE_OUT" && -d "$STAGE_OUT" ]]; then
+    rm -rf "$STAGE_OUT"
   fi
 }
 trap cleanup EXIT
@@ -51,8 +56,9 @@ fi
 
 cd "$WORK_ROOT"
 
+STAGE_OUT="$(mktemp -d -t agymg_install_stage)"
 echo "==> Building and signing agymg.app (release)..."
-./Scripts/package_app.sh release
+./Scripts/package_app.sh release --output "$STAGE_OUT"
 
 if [[ -n "${AGYMG_APP_DEST:-}" ]]; then
   DEST_APPS_DIR="$AGYMG_APP_DEST"
@@ -67,18 +73,29 @@ DEST_APP="$DEST_APPS_DIR/agymg.app"
 
 echo "==> Installing app bundle to $DEST_APP..."
 WAS_RUNNING=0
-if pgrep -f "$DEST_APP/Contents/MacOS/agymg" >/dev/null 2>&1; then
+if pgrep -f "${DEST_APP}/Contents/MacOS/agymg(\$| -psn_)" >/dev/null 2>&1; then
   WAS_RUNNING=1
-  pkill -f "$DEST_APP/Contents/MacOS/agymg" 2>/dev/null || true
-  sleep 0.3
+  osascript -e "tell application id \"${BUNDLE_ID}\" to quit" >/dev/null 2>&1 || true
+  for _ in {1..10}; do
+    if ! pgrep -f "${DEST_APP}/Contents/MacOS/agymg(\$| -psn_)" >/dev/null 2>&1; then
+      break
+    fi
+    sleep 0.2
+  done
+  GUI_PIDS="$(pgrep -f "${DEST_APP}/Contents/MacOS/agymg(\$| -psn_)" 2>/dev/null || true)"
+  if [[ -n "$GUI_PIDS" ]]; then
+    echo "$GUI_PIDS" | xargs kill -TERM 2>/dev/null || true
+    sleep 0.3
+  fi
 fi
+
 rm -rf "$DEST_APP"
-ditto "$WORK_ROOT/agymg.app" "$DEST_APP"
-xattr -cr "$DEST_APP" 2>/dev/null || true
+ditto --norsrc --noextattr "$STAGE_OUT/agymg.app" "$DEST_APP"
 if ! codesign --verify --deep --strict "$DEST_APP" >/dev/null 2>&1; then
-  codesign --force --deep --sign - --timestamp=none "$DEST_APP"
+  xattr -cr "$DEST_APP"
+  codesign --force --deep -i "$BUNDLE_ID" -r "=designated => identifier \"${BUNDLE_ID}\"" -s - "$DEST_APP"
+  codesign --verify --deep --strict "$DEST_APP"
 fi
-rm -rf "$WORK_ROOT/agymg.app" "$WORK_ROOT/agymg.zip"
 
 is_brew_cellar_link() {
   local target_path="$1"

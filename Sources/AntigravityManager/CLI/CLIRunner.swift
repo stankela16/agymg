@@ -106,6 +106,223 @@ public struct CLISetResponse: Codable, Sendable, Equatable {
     }
 }
 
+public struct CLIStatusCounts: Codable, Sendable, Equatable {
+    public let mcps: Int
+    public let skills: Int
+    public let plugins: Int
+    public let projects: Int?
+
+    public init(mcps: Int, skills: Int, plugins: Int, projects: Int? = nil) {
+        self.mcps = mcps
+        self.skills = skills
+        self.plugins = plugins
+        self.projects = projects
+    }
+}
+
+public struct CLIStatusProjectSummary: Codable, Sendable, Equatable {
+    public let id: String
+    public let name: String
+    public let path: String
+    public let isRegistered: Bool
+    public let activeMCPs: Int
+    public let activeSkills: Int
+    public let localSkills: Int
+    public let activePlugins: Int
+
+    public init(
+        id: String,
+        name: String,
+        path: String,
+        isRegistered: Bool,
+        activeMCPs: Int,
+        activeSkills: Int,
+        localSkills: Int,
+        activePlugins: Int
+    ) {
+        self.id = id
+        self.name = name
+        self.path = path
+        self.isRegistered = isRegistered
+        self.activeMCPs = activeMCPs
+        self.activeSkills = activeSkills
+        self.localSkills = localSkills
+        self.activePlugins = activePlugins
+    }
+}
+
+public struct CLIStatusHealthSummary: Codable, Sendable, Equatable {
+    public let status: String
+    public let errorCount: Int
+    public let warningCount: Int
+    public let driftCount: Int
+
+    public init(status: String, errorCount: Int, warningCount: Int, driftCount: Int) {
+        self.status = status
+        self.errorCount = errorCount
+        self.warningCount = warningCount
+        self.driftCount = driftCount
+    }
+}
+
+public struct CLIStatusResponse: Codable, Sendable, Equatable {
+    public let version: String
+    public let vaultPath: String
+    public let vaultCounts: CLIStatusCounts
+    public let globalActive: CLIStatusCounts
+    public let project: CLIStatusProjectSummary?
+    public let health: CLIStatusHealthSummary
+
+    public init(
+        version: String,
+        vaultPath: String,
+        vaultCounts: CLIStatusCounts,
+        globalActive: CLIStatusCounts,
+        project: CLIStatusProjectSummary?,
+        health: CLIStatusHealthSummary
+    ) {
+        self.version = version
+        self.vaultPath = vaultPath
+        self.vaultCounts = vaultCounts
+        self.globalActive = globalActive
+        self.project = project
+        self.health = health
+    }
+}
+
+public struct CLIListResourceItem: Codable, Sendable, Equatable {
+    public let id: String
+    public let name: String
+    public let category: String?
+    public let detail: String?
+    public let scope: String
+    public let isGlobal: Bool
+    public let isProjectActive: Bool
+    public let projectCount: Int
+
+    public init(
+        id: String,
+        name: String,
+        category: String? = nil,
+        detail: String? = nil,
+        scope: String,
+        isGlobal: Bool,
+        isProjectActive: Bool,
+        projectCount: Int
+    ) {
+        self.id = id
+        self.name = name
+        self.category = category
+        self.detail = detail
+        self.scope = scope
+        self.isGlobal = isGlobal
+        self.isProjectActive = isProjectActive
+        self.projectCount = projectCount
+    }
+}
+
+public struct CLIListProjectItem: Codable, Sendable, Equatable {
+    public let id: String
+    public let name: String
+    public let path: String
+    public let mcpCount: Int
+    public let skillCount: Int
+    public let pluginCount: Int
+
+    public init(id: String, name: String, path: String, mcpCount: Int, skillCount: Int, pluginCount: Int) {
+        self.id = id
+        self.name = name
+        self.path = path
+        self.mcpCount = mcpCount
+        self.skillCount = skillCount
+        self.pluginCount = pluginCount
+    }
+}
+
+public struct CLIListResponse: Codable, Sendable, Equatable {
+    public let filter: String
+    public let projectId: String?
+    public let projectPath: String?
+    public let mcps: [CLIListResourceItem]
+    public let skills: [CLIListResourceItem]
+    public let plugins: [CLIListResourceItem]
+    public let projects: [CLIListProjectItem]
+
+    public init(
+        filter: String,
+        projectId: String?,
+        projectPath: String?,
+        mcps: [CLIListResourceItem],
+        skills: [CLIListResourceItem],
+        plugins: [CLIListResourceItem],
+        projects: [CLIListProjectItem]
+    ) {
+        self.filter = filter
+        self.projectId = projectId
+        self.projectPath = projectPath
+        self.mcps = mcps
+        self.skills = skills
+        self.plugins = plugins
+        self.projects = projects
+    }
+}
+
+public struct CLISyncResponse: Codable, Sendable, Equatable {
+    public let scope: String
+    public let targetPath: String?
+    public let syncedGlobal: Bool
+    public let syncedProjects: [String]
+    public let skippedProjects: [String]
+    public let errors: [String]
+    public let status: String
+
+    public init(
+        scope: String,
+        targetPath: String?,
+        syncedGlobal: Bool,
+        syncedProjects: [String],
+        skippedProjects: [String],
+        errors: [String],
+        status: String
+    ) {
+        self.scope = scope
+        self.targetPath = targetPath
+        self.syncedGlobal = syncedGlobal
+        self.syncedProjects = syncedProjects
+        self.skippedProjects = skippedProjects
+        self.errors = errors
+        self.status = status
+    }
+}
+
+public struct CLIHealthResponse: Codable, Sendable, Equatable {
+    public let status: String
+    public let errorCount: Int
+    public let warningCount: Int
+    public let driftCount: Int
+    public let p0Errors: [String]
+    public let warnings: [String]
+    public let doctor: CLIDoctorResponse
+
+    public init(
+        status: String,
+        errorCount: Int,
+        warningCount: Int,
+        driftCount: Int,
+        p0Errors: [String],
+        warnings: [String],
+        doctor: CLIDoctorResponse
+    ) {
+        self.status = status
+        self.errorCount = errorCount
+        self.warningCount = warningCount
+        self.driftCount = driftCount
+        self.p0Errors = p0Errors
+        self.warnings = warnings
+        self.doctor = doctor
+    }
+}
+
 public enum CLIRunner {
     public static var currentVersion: String {
         if Bundle.main.bundleURL.pathExtension == "app",
@@ -117,6 +334,10 @@ public enum CLIRunner {
     }
 
     public static let supportedSubcommands: Set<String> = [
+        "status",
+        "list",
+        "sync",
+        "health",
         "brief",
         "set",
         "doctor",
@@ -131,10 +352,35 @@ public enum CLIRunner {
         "-v"
     ]
 
+    public static func isLaunchServicesFlag(_ arg: String) -> Bool {
+        let trimmed = arg.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.hasPrefix("-psn_")
+            || trimmed.hasPrefix("-NS")
+            || trimmed.hasPrefix("-Apple")
+            || trimmed == "-NSDocumentRevisionsDebugMode"
+    }
+
     public static func shouldHandle(arguments: [String]) -> Bool {
         guard arguments.count > 1 else { return false }
-        let firstArg = arguments[1].trimmingCharacters(in: .whitespacesAndNewlines)
-        return supportedSubcommands.contains(firstArg)
+        let args = Array(arguments.dropFirst())
+        var i = 0
+        while i < args.count {
+            let arg = args[i].trimmingCharacters(in: .whitespacesAndNewlines)
+            if arg.hasPrefix("-psn_") {
+                i += 1
+                continue
+            }
+            if arg.hasPrefix("-NS") || arg.hasPrefix("-Apple") || arg == "-NSDocumentRevisionsDebugMode" {
+                if i + 1 < args.count && !args[i + 1].hasPrefix("-") {
+                    i += 2
+                } else {
+                    i += 1
+                }
+                continue
+            }
+            return true
+        }
+        return false
     }
 
     public static func runFromCommandLine(arguments: [String]) -> Int32 {
@@ -213,109 +459,711 @@ public enum CLIRunner {
     ) async -> CLIExecutionResult {
         let args = Array(arguments.dropFirst())
         guard let subcommand = args.first else {
-            return CLIExecutionResult(exitCode: 1, stderr: helpText)
+            return CLIExecutionResult(exitCode: 2, stderr: helpText)
         }
+        let rest = Array(args.dropFirst())
+        let cwd = currentDirectoryPath ?? FileManager.default.currentDirectoryPath
 
         switch subcommand {
         case "help", "--help", "-h":
+            if let unknown = rest.first {
+                return usageError("Unknown argument '\(unknown)' for '\(subcommand)'.", usage: "agymg --help")
+            }
             return CLIExecutionResult(exitCode: 0, stdout: helpText)
         case "--version", "-v":
+            if let unknown = rest.first {
+                return usageError("Unknown argument '\(unknown)' for '\(subcommand)'.", usage: "agymg --version")
+            }
             return CLIExecutionResult(exitCode: 0, stdout: "agymg \(currentVersion)")
+        case "status":
+            return await handleStatus(args: rest, currentDirectoryPath: cwd)
+        case "list":
+            return await handleList(args: rest, currentDirectoryPath: cwd)
+        case "sync":
+            return await handleSync(args: rest, currentDirectoryPath: cwd)
+        case "health":
+            return await handleHealth(args: rest, currentDirectoryPath: cwd)
         case "brief":
-            return await handleBrief(
-                args: Array(args.dropFirst()),
-                currentDirectoryPath: currentDirectoryPath ?? FileManager.default.currentDirectoryPath
-            )
+            return await handleBrief(args: rest, currentDirectoryPath: cwd)
         case "set":
-            return await handleSet(
-                args: Array(args.dropFirst()),
-                currentDirectoryPath: currentDirectoryPath ?? FileManager.default.currentDirectoryPath
-            )
+            return await handleSet(args: rest, currentDirectoryPath: cwd)
         case "doctor":
-            return await handleDoctor(
-                args: Array(args.dropFirst()),
-                currentDirectoryPath: currentDirectoryPath ?? FileManager.default.currentDirectoryPath
-            )
+            return await handleDoctor(args: rest, currentDirectoryPath: cwd)
         case "import-skill":
-            return await handleImportSkill(
-                args: Array(args.dropFirst()),
-                currentDirectoryPath: currentDirectoryPath ?? FileManager.default.currentDirectoryPath
-            )
+            return await handleImportSkill(args: rest, currentDirectoryPath: cwd)
         case "hook-session-start":
-            return await handleHookSessionStart(
-                args: Array(args.dropFirst()),
-                stdinData: stdinData,
-                currentDirectoryPath: currentDirectoryPath ?? FileManager.default.currentDirectoryPath
-            )
+            return await handleHookSessionStart(args: rest, stdinData: stdinData, currentDirectoryPath: cwd)
         case "install-app":
-            return handleInstallApp(
-                args: Array(args.dropFirst()),
-                currentDirectoryPath: currentDirectoryPath ?? FileManager.default.currentDirectoryPath
-            )
+            return handleInstallApp(args: rest, currentDirectoryPath: cwd)
         case "uninstall":
-            return await handleUninstall(args: Array(args.dropFirst()))
+            return await handleUninstall(args: rest)
         default:
-            return CLIExecutionResult(exitCode: 1, stderr: "Unknown subcommand '\(subcommand)'.\n\n\(helpText)")
+            return CLIExecutionResult(
+                exitCode: 2,
+                stderr: "Error: Unknown subcommand '\(subcommand)'.\nRun 'agymg --help' to see available commands.\n\n\(helpText)"
+            )
         }
     }
 
-    // MARK: - Subcommand: brief
-    private static func handleBrief(args: [String], currentDirectoryPath: String) async -> CLIExecutionResult {
+    private static func usageError(_ message: String, usage: String) -> CLIExecutionResult {
+        CLIExecutionResult(exitCode: 2, stderr: "Error: \(message)\nUsage: \(usage)")
+    }
+
+    private static func encodePrettyJSON<T: Encodable>(_ value: T, iso8601Dates: Bool = false) -> String? {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        if iso8601Dates {
+            encoder.dateEncodingStrategy = .iso8601
+        }
+        guard let data = try? encoder.encode(value) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    private enum ParsedProjectArgs {
+        case ok(projectPath: String?, outputJSON: Bool, showHelp: Bool)
+        case error(CLIExecutionResult)
+    }
+
+    private static func parseProjectAndJSONArgs(
+        _ args: [String],
+        usage: String
+    ) -> ParsedProjectArgs {
         var requestedPath: String? = nil
         var outputJSON = false
 
         var i = 0
         while i < args.count {
             let arg = args[i]
-            if arg == "--json" {
+            if arg == "--help" || arg == "-h" {
+                return .ok(projectPath: nil, outputJSON: false, showHelp: true)
+            } else if arg == "--json" {
                 outputJSON = true
-            } else if arg == "--project", i + 1 < args.count {
+            } else if arg == "--project" {
+                guard i + 1 < args.count, !args[i + 1].hasPrefix("-") else {
+                    return .error(usageError("Missing value for '--project'.", usage: usage))
+                }
                 requestedPath = args[i + 1]
                 i += 1
             } else if arg.hasPrefix("--project=") {
-                requestedPath = String(arg.dropFirst("--project=".count))
+                let value = String(arg.dropFirst("--project=".count))
+                guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    return .error(usageError("Empty value for '--project='.", usage: usage))
+                }
+                requestedPath = value
+            } else if arg.hasPrefix("-") {
+                return .error(usageError("Unknown flag '\(arg)'.", usage: usage))
+            } else {
+                return .error(usageError("Unexpected argument '\(arg)'.", usage: usage))
             }
             i += 1
+        }
+        return .ok(projectPath: requestedPath, outputJSON: outputJSON, showHelp: false)
+    }
+
+    // MARK: - Subcommand: status
+    private static func handleStatus(args: [String], currentDirectoryPath: String) async -> CLIExecutionResult {
+        let usage = "agymg status [--project <path>] [--json]"
+        let parsed: (projectPath: String?, outputJSON: Bool, showHelp: Bool)
+        switch parseProjectAndJSONArgs(args, usage: usage) {
+        case .ok(let projectPath, let outputJSON, let showHelp):
+            parsed = (projectPath, outputJSON, showHelp)
+        case .error(let errorResult):
+            return errorResult
+        }
+        if parsed.showHelp {
+            return CLIExecutionResult(exitCode: 0, stdout: "Usage: \(usage)")
         }
 
         let vault = VaultService()
-        await vault.initializeVaultIfNeeded()
+        let servers = await vault.loadServersReadOnly()
+        let globalSelection = await vault.loadGlobalSelection()
+        let skills = SkillScannerService().scanVaultSkills(readOnly: true)
+        let plugins = PluginScannerService().scanAllPlugins(projects: [], readOnly: true)
+        let savedProjects = await vault.loadSavedProjectsWithoutTCC(allowingCWD: parsed.projectPath)
 
-        let rawPath = resolveCLIPath(requestedPath, relativeTo: currentDirectoryPath)
-        let snapshot = await buildSnapshot(for: rawPath, vault: vault, source: "cli-brief", readOnly: false)
+        let skillScanner = SkillScannerService()
+        let resolvedProjectSummary: CLIStatusProjectSummary?
+        let doctorProjects: [ProjectProfile]
 
-        if outputJSON {
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-            if let data = try? encoder.encode(snapshot),
-               let jsonString = String(data: data, encoding: .utf8) {
-                return CLIExecutionResult(exitCode: 0, stdout: jsonString)
+        if let requestedPath = parsed.projectPath {
+            let resolvedPath = resolveCLIPath(requestedPath, relativeTo: currentDirectoryPath)
+            let (proj, isRegistered) = resolveOrCreateProject(for: resolvedPath, in: savedProjects)
+            let localSkills = skillScanner.scanProjectLocalSkills(projectPath: proj.path)
+            let validServerIds = Set(servers.map(\.id))
+            let validSkillIds = Set(skills.map(\.id))
+            let validPluginIds = Set(plugins.map(\.id))
+            resolvedProjectSummary = CLIStatusProjectSummary(
+                id: proj.id,
+                name: proj.name,
+                path: proj.path,
+                isRegistered: isRegistered,
+                activeMCPs: proj.enabledMCPServerIds.intersection(validServerIds).count,
+                activeSkills: proj.enabledSkillIds.intersection(validSkillIds).count,
+                localSkills: localSkills.count,
+                activePlugins: proj.enabledPluginIds.intersection(validPluginIds).count
+            )
+            doctorProjects = [proj]
+        } else {
+            let resolvedCWD = resolveCLIPath(nil, relativeTo: currentDirectoryPath)
+            let (candidateProj, isRegistered) = resolveOrCreateProject(for: resolvedCWD, in: savedProjects)
+            if isRegistered {
+                let localSkills = skillScanner.scanProjectLocalSkills(projectPath: candidateProj.path)
+                let validServerIds = Set(servers.map(\.id))
+                let validSkillIds = Set(skills.map(\.id))
+                let validPluginIds = Set(plugins.map(\.id))
+                resolvedProjectSummary = CLIStatusProjectSummary(
+                    id: candidateProj.id,
+                    name: candidateProj.name,
+                    path: candidateProj.path,
+                    isRegistered: true,
+                    activeMCPs: candidateProj.enabledMCPServerIds.intersection(validServerIds).count,
+                    activeSkills: candidateProj.enabledSkillIds.intersection(validSkillIds).count,
+                    localSkills: localSkills.count,
+                    activePlugins: candidateProj.enabledPluginIds.intersection(validPluginIds).count
+                )
+            } else {
+                resolvedProjectSummary = nil
             }
-            return CLIExecutionResult(exitCode: 1, stderr: "Failed to encode brief JSON")
+            doctorProjects = savedProjects
         }
 
-        return CLIExecutionResult(exitCode: 0, stdout: formatBriefMarkdown(snapshot))
+        let report = MCPDiagnosticsService().runDoctor(
+            servers: servers,
+            globalServerIds: globalSelection.enabledMCPServerIds,
+            skills: skills,
+            globalSkillIds: globalSelection.enabledSkillIds,
+            projects: doctorProjects,
+            plugins: plugins,
+            globalPluginIds: globalSelection.enabledPluginIds
+        )
+
+        let validServerIds = Set(servers.map(\.id))
+        let validSkillIds = Set(skills.map(\.id))
+        let validPluginIds = Set(plugins.map(\.id))
+
+        let response = CLIStatusResponse(
+            version: currentVersion,
+            vaultPath: PathConstants.vaultDirectory.path,
+            vaultCounts: CLIStatusCounts(
+                mcps: servers.count,
+                skills: skills.count,
+                plugins: plugins.count,
+                projects: savedProjects.count
+            ),
+            globalActive: CLIStatusCounts(
+                mcps: globalSelection.enabledMCPServerIds.intersection(validServerIds).count,
+                skills: globalSelection.enabledSkillIds.intersection(validSkillIds).count,
+                plugins: globalSelection.enabledPluginIds.intersection(validPluginIds).count
+            ),
+            project: resolvedProjectSummary,
+            health: CLIStatusHealthSummary(
+                status: report.status,
+                errorCount: report.errorCount,
+                warningCount: report.warningCount,
+                driftCount: report.driftIssues.count
+            )
+        )
+
+        if parsed.outputJSON {
+            if let str = encodePrettyJSON(response) {
+                return CLIExecutionResult(exitCode: 0, stdout: str)
+            }
+            return CLIExecutionResult(exitCode: 1, stderr: "Failed to encode status JSON")
+        }
+
+        var lines: [String] = []
+        lines.append("agymg \(response.version) — Status: \(response.health.status.uppercased())")
+        lines.append("Vault:     \(MCPServerDefinition.abbreviatingHome(response.vaultPath))")
+        lines.append("Catalog:   \(response.vaultCounts.mcps) MCPs | \(response.vaultCounts.skills) skills | \(response.vaultCounts.plugins) plugins | \(response.vaultCounts.projects ?? 0) projects")
+        lines.append("Global:    \(response.globalActive.mcps) MCPs | \(response.globalActive.skills) skills | \(response.globalActive.plugins) plugins active")
+        if let proj = response.project {
+            let regLabel = proj.isRegistered ? "registered" : "unregistered"
+            let localPart = proj.localSkills > 0 ? " (+\(proj.localSkills) local)" : ""
+            lines.append("Workspace: \(proj.name) [\(regLabel)] — \(proj.activeMCPs) MCPs | \(proj.activeSkills) skills\(localPart) | \(proj.activePlugins) plugins")
+        }
+        lines.append("Health:    \(response.health.errorCount) errors, \(response.health.warningCount) warnings, \(response.health.driftCount) drift issue(s)")
+        return CLIExecutionResult(exitCode: 0, stdout: lines.joined(separator: "\n"))
     }
 
-    // MARK: - Subcommand: doctor
-    private static func handleDoctor(args: [String], currentDirectoryPath: String) async -> CLIExecutionResult {
+    // MARK: - Subcommand: list
+    private static func handleList(args: [String], currentDirectoryPath: String) async -> CLIExecutionResult {
+        let usage = "agymg list [mcps|skills|plugins|projects] [--project <path>] [--json]"
+        var rawFilter: String? = nil
         var requestedPath: String? = nil
         var outputJSON = false
 
         var i = 0
         while i < args.count {
             let arg = args[i]
-            if arg == "--json" {
+            if arg == "--help" || arg == "-h" {
+                return CLIExecutionResult(exitCode: 0, stdout: "Usage: \(usage)")
+            } else if arg == "--json" {
                 outputJSON = true
-            } else if arg == "--project", i + 1 < args.count {
+            } else if arg == "--project" {
+                guard i + 1 < args.count, !args[i + 1].hasPrefix("-") else {
+                    return usageError("Missing value for '--project'.", usage: usage)
+                }
                 requestedPath = args[i + 1]
                 i += 1
             } else if arg.hasPrefix("--project=") {
-                requestedPath = String(arg.dropFirst("--project=".count))
+                let value = String(arg.dropFirst("--project=".count))
+                guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    return usageError("Empty value for '--project='.", usage: usage)
+                }
+                requestedPath = value
+            } else if arg.hasPrefix("-") {
+                return usageError("Unknown flag '\(arg)'.", usage: usage)
+            } else if rawFilter == nil {
+                rawFilter = arg.lowercased()
+            } else {
+                return usageError("Unexpected argument '\(arg)'.", usage: usage)
             }
             i += 1
         }
 
+        let normalizedFilter: String
+        switch rawFilter {
+        case nil, "all":
+            normalizedFilter = "all"
+        case "mcps", "mcp":
+            normalizedFilter = "mcps"
+        case "skills", "skill":
+            normalizedFilter = "skills"
+        case "plugins", "plugin":
+            normalizedFilter = "plugins"
+        case "projects", "project":
+            normalizedFilter = "projects"
+        case let other?:
+            return usageError("Unknown list category '\(other)'. Expected one of: mcps, skills, plugins, projects.", usage: usage)
+        }
+
+        let vault = VaultService()
+        let servers = await vault.loadServersReadOnly().sorted { $0.id < $1.id }
+        let globalSelection = await vault.loadGlobalSelection()
+        let skills = SkillScannerService().scanVaultSkills(readOnly: true).sorted { $0.id < $1.id }
+        let plugins = PluginScannerService().scanAllPlugins(projects: [], readOnly: true).sorted { $0.id < $1.id }
+        let projects = await vault.loadSavedProjectsWithoutTCC(allowingCWD: requestedPath).sorted { $0.id < $1.id }
+
+        let targetProject: ProjectProfile?
+        if let requestedPath {
+            let resolvedPath = resolveCLIPath(requestedPath, relativeTo: currentDirectoryPath)
+            targetProject = resolveOrCreateProject(for: resolvedPath, in: projects).project
+        } else {
+            targetProject = nil
+        }
+
+        func scopeLabel(isGlobal: Bool, isProject: Bool, projectCount: Int) -> String {
+            switch (isGlobal, isProject) {
+            case (true, true): return "global+project"
+            case (true, false): return "global"
+            case (false, true): return "project"
+            case (false, false):
+                return projectCount > 0 ? "\(projectCount) project(s)" : "inactive"
+            }
+        }
+
+        let includeMCPs = normalizedFilter == "all" || normalizedFilter == "mcps"
+        let includeSkills = normalizedFilter == "all" || normalizedFilter == "skills"
+        let includePlugins = normalizedFilter == "all" || normalizedFilter == "plugins"
+        let includeProjects = normalizedFilter == "all" || normalizedFilter == "projects"
+
+        let mcpItems: [CLIListResourceItem] = includeMCPs ? servers.map { server in
+            let isGlobal = globalSelection.enabledMCPServerIds.contains(server.id)
+            let isProj = targetProject?.enabledMCPServerIds.contains(server.id) ?? false
+            let count = projects.filter { $0.enabledMCPServerIds.contains(server.id) }.count
+            return CLIListResourceItem(
+                id: server.id,
+                name: server.name,
+                category: server.category,
+                detail: server.transportLabel,
+                scope: scopeLabel(isGlobal: isGlobal, isProject: isProj, projectCount: count),
+                isGlobal: isGlobal,
+                isProjectActive: isProj,
+                projectCount: count
+            )
+        } : []
+
+        let skillItems: [CLIListResourceItem] = includeSkills ? skills.map { skill in
+            let isGlobal = globalSelection.enabledSkillIds.contains(skill.id)
+            let isProj = targetProject?.enabledSkillIds.contains(skill.id) ?? false
+            let count = projects.filter { $0.enabledSkillIds.contains(skill.id) }.count
+            return CLIListResourceItem(
+                id: skill.id,
+                name: skill.name,
+                category: skill.category,
+                detail: skill.category,
+                scope: scopeLabel(isGlobal: isGlobal, isProject: isProj, projectCount: count),
+                isGlobal: isGlobal,
+                isProjectActive: isProj,
+                projectCount: count
+            )
+        } : []
+
+        let pluginItems: [CLIListResourceItem] = includePlugins ? plugins.map { plugin in
+            let isGlobal = globalSelection.enabledPluginIds.contains(plugin.id)
+            let isProj = targetProject?.enabledPluginIds.contains(plugin.id) ?? false
+            let count = projects.filter { $0.enabledPluginIds.contains(plugin.id) }.count
+            let parts = [plugin.hasMCP ? "MCP" : nil, plugin.hasSkills ? "Skills" : nil].compactMap { $0 }
+            return CLIListResourceItem(
+                id: plugin.id,
+                name: plugin.name,
+                category: nil,
+                detail: parts.isEmpty ? "Bundle" : parts.joined(separator: "+"),
+                scope: scopeLabel(isGlobal: isGlobal, isProject: isProj, projectCount: count),
+                isGlobal: isGlobal,
+                isProjectActive: isProj,
+                projectCount: count
+            )
+        } : []
+
+        let projectItems: [CLIListProjectItem] = includeProjects ? projects.map { proj in
+            CLIListProjectItem(
+                id: proj.id,
+                name: proj.name,
+                path: proj.path,
+                mcpCount: proj.enabledMCPServerIds.count,
+                skillCount: proj.enabledSkillIds.count,
+                pluginCount: proj.enabledPluginIds.count
+            )
+        } : []
+
+        let response = CLIListResponse(
+            filter: normalizedFilter,
+            projectId: targetProject?.id,
+            projectPath: targetProject?.path,
+            mcps: mcpItems,
+            skills: skillItems,
+            plugins: pluginItems,
+            projects: projectItems
+        )
+
+        if outputJSON {
+            if let str = encodePrettyJSON(response) {
+                return CLIExecutionResult(exitCode: 0, stdout: str)
+            }
+            return CLIExecutionResult(exitCode: 1, stderr: "Failed to encode list JSON")
+        }
+
+        func pad(_ text: String, to width: Int) -> String {
+            if text.count >= width { return text + "  " }
+            return text + String(repeating: " ", count: width - text.count)
+        }
+
+        var lines: [String] = []
+        if let targetProject {
+            lines.append("Workspace scope: \(targetProject.name) (\(targetProject.path))")
+        }
+
+        if includeMCPs {
+            lines.append("MCP SERVERS (\(mcpItems.count))")
+            if mcpItems.isEmpty {
+                lines.append("  (none)")
+            } else {
+                let idWidth = max(16, (mcpItems.map(\.id.count).max() ?? 16) + 2)
+                for item in mcpItems {
+                    lines.append("  \(pad(item.id, to: idWidth))\(pad(item.scope, to: 16))\(item.detail ?? "")")
+                }
+            }
+        }
+
+        if includeSkills {
+            if !lines.isEmpty { lines.append("") }
+            lines.append("SKILLS (\(skillItems.count))")
+            if skillItems.isEmpty {
+                lines.append("  (none)")
+            } else {
+                let idWidth = max(16, (skillItems.map(\.id.count).max() ?? 16) + 2)
+                for item in skillItems {
+                    lines.append("  \(pad(item.id, to: idWidth))\(pad(item.scope, to: 16))\(item.category ?? "")")
+                }
+            }
+        }
+
+        if includePlugins {
+            if !lines.isEmpty { lines.append("") }
+            lines.append("PLUGINS (\(pluginItems.count))")
+            if pluginItems.isEmpty {
+                lines.append("  (none)")
+            } else {
+                let idWidth = max(16, (pluginItems.map(\.id.count).max() ?? 16) + 2)
+                for item in pluginItems {
+                    lines.append("  \(pad(item.id, to: idWidth))\(pad(item.scope, to: 16))\(item.detail ?? "")")
+                }
+            }
+        }
+
+        if includeProjects {
+            if !lines.isEmpty { lines.append("") }
+            lines.append("PROJECTS (\(projectItems.count))")
+            if projectItems.isEmpty {
+                lines.append("  (none)")
+            } else {
+                let idWidth = max(16, (projectItems.map(\.id.count).max() ?? 16) + 2)
+                for item in projectItems {
+                    let counts = "\(item.mcpCount) MCP, \(item.skillCount) skill, \(item.pluginCount) plugin"
+                    lines.append("  \(pad(item.id, to: idWidth))\(pad(counts, to: 30))\(MCPServerDefinition.abbreviatingHome(item.path))")
+                }
+            }
+        }
+
+        return CLIExecutionResult(exitCode: 0, stdout: lines.joined(separator: "\n"))
+    }
+
+    // MARK: - Subcommand: sync
+    private static func handleSync(args: [String], currentDirectoryPath: String) async -> CLIExecutionResult {
+        let usage = "agymg sync [--project <path>] [--json]"
+        let parsed: (projectPath: String?, outputJSON: Bool, showHelp: Bool)
+        switch parseProjectAndJSONArgs(args, usage: usage) {
+        case .ok(let projectPath, let outputJSON, let showHelp):
+            parsed = (projectPath, outputJSON, showHelp)
+        case .error(let errorResult):
+            return errorResult
+        }
+        if parsed.showHelp {
+            return CLIExecutionResult(exitCode: 0, stdout: "Usage: \(usage)")
+        }
+
+        let fm = FileManager.default
+        let vault = VaultService()
+        await vault.initializeVaultIfNeeded()
+        let syncEngine = SyncEngine()
+        let skillScanner = SkillScannerService()
+        let pluginScanner = PluginScannerService()
+
+        let targetRawPath = parsed.projectPath.map { resolveCLIPath($0, relativeTo: currentDirectoryPath) }
+        let projects = await vault.loadSavedProjectsWithoutTCC(allowingCWD: targetRawPath)
+        let safeProjects = projects.filter { canSafelyScanProject($0.path, allowingCWD: targetRawPath) }
+        let (allServers, _) = await vault.scanAndIngestServers(projects: safeProjects)
+        let allSkills = skillScanner.scanVaultSkills()
+        let allPlugins = pluginScanner.scanAllPlugins(projects: safeProjects)
+
+        var syncedProjects: [String] = []
+        var skippedProjects: [String] = []
+        var errors: [String] = []
+        var syncedGlobal = false
+
+        if let targetRawPath {
+            let (targetProject, _) = resolveOrCreateProject(for: targetRawPath, in: projects)
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: targetProject.path, isDirectory: &isDir), isDir.boolValue else {
+                let errMsg = "Project directory does not exist: \(targetProject.path)"
+                let response = CLISyncResponse(
+                    scope: "project",
+                    targetPath: targetProject.path,
+                    syncedGlobal: false,
+                    syncedProjects: [],
+                    skippedProjects: [targetProject.id],
+                    errors: [errMsg],
+                    status: "error"
+                )
+                if parsed.outputJSON, let str = encodePrettyJSON(response) {
+                    return CLIExecutionResult(exitCode: 1, stdout: str, stderr: "Error: \(errMsg)")
+                }
+                return CLIExecutionResult(exitCode: 1, stderr: "Error: \(errMsg)")
+            }
+
+            do {
+                try await syncEngine.syncProject(
+                    project: targetProject,
+                    allServers: allServers,
+                    allSkills: allSkills,
+                    allPlugins: allPlugins
+                )
+                syncedProjects.append(targetProject.id)
+                notifyMenuBarApp(
+                    projectPath: targetProject.path,
+                    projectId: targetProject.id,
+                    projectName: targetProject.name,
+                    source: "cli-sync",
+                    didMutateVault: true
+                )
+            } catch {
+                errors.append("\(targetProject.id): \(error.localizedDescription)")
+            }
+
+            let response = CLISyncResponse(
+                scope: "project",
+                targetPath: targetProject.path,
+                syncedGlobal: false,
+                syncedProjects: syncedProjects,
+                skippedProjects: skippedProjects,
+                errors: errors,
+                status: errors.isEmpty ? "ok" : "error"
+            )
+            let exitCode: Int32 = errors.isEmpty ? 0 : 1
+            if parsed.outputJSON, let str = encodePrettyJSON(response) {
+                return CLIExecutionResult(
+                    exitCode: exitCode,
+                    stdout: str,
+                    stderr: errors.isEmpty ? "" : "Sync failed: \(errors.joined(separator: "; "))"
+                )
+            }
+            if errors.isEmpty {
+                return CLIExecutionResult(exitCode: 0, stdout: "Synced project '\(targetProject.name)' (\(targetProject.path)).")
+            }
+            return CLIExecutionResult(exitCode: 1, stderr: "Sync failed for '\(targetProject.name)': \(errors.joined(separator: "; "))")
+        } else {
+            let globalSelection = await vault.loadGlobalSelection()
+            do {
+                try await syncEngine.syncGlobalConfig(
+                    servers: allServers,
+                    enabledIds: globalSelection.enabledMCPServerIds,
+                    allPlugins: allPlugins,
+                    enabledPluginIds: globalSelection.enabledPluginIds
+                )
+                try await syncEngine.syncGlobalSkills(allSkills: allSkills, enabledSkillIds: globalSelection.enabledSkillIds)
+                try await syncEngine.syncGlobalPlugins(allPlugins: allPlugins, enabledPluginIds: globalSelection.enabledPluginIds)
+                syncedGlobal = true
+            } catch {
+                errors.append("global: \(error.localizedDescription)")
+            }
+
+            for project in projects {
+                var isDir: ObjCBool = false
+                guard canSafelyScanProject(project.path, allowingCWD: nil),
+                      fm.fileExists(atPath: project.path, isDirectory: &isDir),
+                      isDir.boolValue else {
+                    skippedProjects.append(project.id)
+                    continue
+                }
+                do {
+                    try await syncEngine.syncProject(
+                        project: project,
+                        allServers: allServers,
+                        allSkills: allSkills,
+                        allPlugins: allPlugins
+                    )
+                    syncedProjects.append(project.id)
+                } catch {
+                    errors.append("\(project.id): \(error.localizedDescription)")
+                }
+            }
+
+            notifyMenuBarApp(
+                projectPath: currentDirectoryPath,
+                projectId: nil,
+                projectName: nil,
+                source: "cli-sync",
+                didMutateVault: true
+            )
+
+            let response = CLISyncResponse(
+                scope: "all",
+                targetPath: nil,
+                syncedGlobal: syncedGlobal,
+                syncedProjects: syncedProjects,
+                skippedProjects: skippedProjects,
+                errors: errors,
+                status: errors.isEmpty ? "ok" : "error"
+            )
+            let exitCode: Int32 = errors.isEmpty ? 0 : 1
+            if parsed.outputJSON, let str = encodePrettyJSON(response) {
+                return CLIExecutionResult(
+                    exitCode: exitCode,
+                    stdout: str,
+                    stderr: errors.isEmpty ? "" : "Sync completed with errors: \(errors.joined(separator: "; "))"
+                )
+            }
+
+            var lines: [String] = []
+            lines.append("Sync status: \(response.status.uppercased())")
+            lines.append("- Global Core: \(syncedGlobal ? "synced" : "failed")")
+            lines.append("- Projects synced: \(syncedProjects.count)\(skippedProjects.isEmpty ? "" : " (\(skippedProjects.count) skipped)")")
+            if !errors.isEmpty {
+                lines.append("- Errors (\(errors.count)): \(errors.joined(separator: "; "))")
+            }
+            return CLIExecutionResult(
+                exitCode: exitCode,
+                stdout: lines.joined(separator: "\n"),
+                stderr: errors.isEmpty ? "" : "Sync completed with \(errors.count) error(s)."
+            )
+        }
+    }
+
+    // MARK: - Subcommand: health
+    private static func handleHealth(args: [String], currentDirectoryPath: String) async -> CLIExecutionResult {
+        let usage = "agymg health [--project <path>] [--json]"
+        let parsed: (projectPath: String?, outputJSON: Bool, showHelp: Bool)
+        switch parseProjectAndJSONArgs(args, usage: usage) {
+        case .ok(let projectPath, let outputJSON, let showHelp):
+            parsed = (projectPath, outputJSON, showHelp)
+        case .error(let errorResult):
+            return errorResult
+        }
+        if parsed.showHelp {
+            return CLIExecutionResult(exitCode: 0, stdout: "Usage: \(usage)")
+        }
+
+        let report = await buildDoctorReport(requestedPath: parsed.projectPath, currentDirectoryPath: currentDirectoryPath)
+        var p0Errors: [String] = []
+        var warnings: [String] = []
+
+        for item in report.serverHealth {
+            if item.state == .error {
+                p0Errors.append("mcp:\(item.serverId) — \(item.summary): \(item.detail)")
+            } else if item.state == .warning {
+                warnings.append("mcp:\(item.serverId) — \(item.summary): \(item.detail)")
+            }
+        }
+        for drift in report.driftIssues {
+            if drift.severity == .error {
+                p0Errors.append("drift:\(drift.scope) (\(drift.target)) — \(drift.detail)")
+            } else {
+                warnings.append("drift:\(drift.scope) (\(drift.target)) — \(drift.detail)")
+            }
+        }
+        for audit in report.projectAudits {
+            let lowered = audit.status.lowercased()
+            if (lowered.contains("error") || lowered.contains("fail") || lowered.contains("action required")) && !audit.warnings.isEmpty {
+                let entry = "project:\(audit.projectName) — \(audit.warnings.joined(separator: "; "))"
+                if !p0Errors.contains(where: { $0.contains(audit.projectName) }) {
+                    p0Errors.append(entry)
+                }
+            }
+        }
+
+        let hasP0Errors = !p0Errors.isEmpty || report.status == "error" || report.errorCount > 0
+        let exitCode: Int32 = hasP0Errors ? 1 : 0
+        let response = CLIHealthResponse(
+            status: hasP0Errors ? "error" : report.status,
+            errorCount: max(report.errorCount, p0Errors.count),
+            warningCount: max(report.warningCount, warnings.count),
+            driftCount: report.driftIssues.count,
+            p0Errors: p0Errors,
+            warnings: warnings,
+            doctor: report
+        )
+
+        if parsed.outputJSON {
+            if let str = encodePrettyJSON(response, iso8601Dates: true) {
+                return CLIExecutionResult(exitCode: exitCode, stdout: str)
+            }
+            return CLIExecutionResult(exitCode: 1, stderr: "Failed to encode health JSON")
+        }
+
+        var lines: [String] = []
+        lines.append("agymg Health — \(response.status.uppercased()) (\(response.errorCount) P0 error(s), \(response.warningCount) warning(s), \(response.driftCount) drift)")
+        if !p0Errors.isEmpty {
+            lines.append("")
+            lines.append("P0 ERRORS (\(p0Errors.count)):")
+            for err in p0Errors {
+                lines.append("  [ERROR] \(err)")
+            }
+        }
+        if !warnings.isEmpty {
+            lines.append("")
+            lines.append("WARNINGS (\(warnings.count)):")
+            for warn in warnings {
+                lines.append("  [WARN]  \(warn)")
+            }
+        }
+        if p0Errors.isEmpty && warnings.isEmpty {
+            lines.append("All MCP servers, workspace audits, and sync targets are healthy.")
+        }
+        return CLIExecutionResult(exitCode: exitCode, stdout: lines.joined(separator: "\n"))
+    }
+
+    private static func buildDoctorReport(requestedPath: String?, currentDirectoryPath: String) async -> CLIDoctorResponse {
         let vault = VaultService()
         let servers = await vault.loadServersReadOnly()
         let globalSelection = await vault.loadGlobalSelection()
@@ -329,7 +1177,7 @@ public enum CLIRunner {
             projects = [targetProj]
         }
 
-        let report = MCPDiagnosticsService().runDoctor(
+        return MCPDiagnosticsService().runDoctor(
             servers: servers,
             globalServerIds: globalSelection.enabledMCPServerIds,
             skills: skills,
@@ -338,14 +1186,58 @@ public enum CLIRunner {
             plugins: plugins,
             globalPluginIds: globalSelection.enabledPluginIds
         )
+    }
 
-        if outputJSON {
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-            encoder.dateEncodingStrategy = .iso8601
-            if let data = try? encoder.encode(report),
-               let jsonString = String(data: data, encoding: .utf8) {
+    // MARK: - Subcommand: brief
+    private static func handleBrief(args: [String], currentDirectoryPath: String) async -> CLIExecutionResult {
+        let usage = "agymg brief [--project <path>] [--json]"
+        let parsed: (projectPath: String?, outputJSON: Bool, showHelp: Bool)
+        switch parseProjectAndJSONArgs(args, usage: usage) {
+        case .ok(let projectPath, let outputJSON, let showHelp):
+            parsed = (projectPath, outputJSON, showHelp)
+        case .error(let errorResult):
+            return errorResult
+        }
+        if parsed.showHelp {
+            return CLIExecutionResult(exitCode: 0, stdout: "Usage: \(usage)")
+        }
+
+        let vault = VaultService()
+        await vault.initializeVaultIfNeeded()
+
+        let rawPath = resolveCLIPath(parsed.projectPath, relativeTo: currentDirectoryPath)
+        let snapshot = await buildSnapshot(for: rawPath, vault: vault, source: "cli-brief", readOnly: false)
+
+        if parsed.outputJSON {
+            if let jsonString = encodePrettyJSON(snapshot) {
                 return CLIExecutionResult(exitCode: 0, stdout: jsonString)
+            }
+            return CLIExecutionResult(exitCode: 1, stderr: "Failed to encode brief JSON")
+        }
+
+        return CLIExecutionResult(exitCode: 0, stdout: formatBriefMarkdown(snapshot))
+    }
+
+    // MARK: - Subcommand: doctor
+    private static func handleDoctor(args: [String], currentDirectoryPath: String) async -> CLIExecutionResult {
+        let usage = "agymg doctor [--project <path>] [--json]"
+        let parsed: (projectPath: String?, outputJSON: Bool, showHelp: Bool)
+        switch parseProjectAndJSONArgs(args, usage: usage) {
+        case .ok(let projectPath, let outputJSON, let showHelp):
+            parsed = (projectPath, outputJSON, showHelp)
+        case .error(let errorResult):
+            return errorResult
+        }
+        if parsed.showHelp {
+            return CLIExecutionResult(exitCode: 0, stdout: "Usage: \(usage)")
+        }
+
+        let report = await buildDoctorReport(requestedPath: parsed.projectPath, currentDirectoryPath: currentDirectoryPath)
+        let exitCode: Int32 = (report.status == "error" || report.errorCount > 0) ? 1 : 0
+
+        if parsed.outputJSON {
+            if let jsonString = encodePrettyJSON(report, iso8601Dates: true) {
+                return CLIExecutionResult(exitCode: exitCode, stdout: jsonString)
             }
             return CLIExecutionResult(exitCode: 1, stderr: "Failed to encode doctor JSON")
         }
@@ -378,11 +1270,12 @@ public enum CLIRunner {
                 lines.append("- [\(audit.status)] `\(audit.projectName)`\(warnSuffix)")
             }
         }
-        return CLIExecutionResult(exitCode: 0, stdout: lines.joined(separator: "\n"))
+        return CLIExecutionResult(exitCode: exitCode, stdout: lines.joined(separator: "\n"))
     }
 
     // MARK: - Subcommand: import-skill
     private static func handleImportSkill(args: [String], currentDirectoryPath: String) async -> CLIExecutionResult {
+        let usage = "agymg import-skill <path-or-github-url> [--id <skill-id>] [--overwrite] [--json]"
         var sourceInput: String? = nil
         var customId: String? = nil
         var overwrite = false
@@ -391,26 +1284,36 @@ public enum CLIRunner {
         var i = 0
         while i < args.count {
             let arg = args[i]
-            if arg == "--overwrite" {
+            if arg == "--help" || arg == "-h" {
+                return CLIExecutionResult(exitCode: 0, stdout: "Usage: \(usage)")
+            } else if arg == "--overwrite" {
                 overwrite = true
             } else if arg == "--json" {
                 outputJSON = true
-            } else if arg == "--id", i + 1 < args.count {
+            } else if arg == "--id" {
+                guard i + 1 < args.count, !args[i + 1].hasPrefix("-") else {
+                    return usageError("Missing value for '--id'.", usage: usage)
+                }
                 customId = args[i + 1]
                 i += 1
             } else if arg.hasPrefix("--id=") {
-                customId = String(arg.dropFirst("--id=".count))
-            } else if !arg.hasPrefix("-"), sourceInput == nil {
+                let value = String(arg.dropFirst("--id=".count))
+                guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    return usageError("Empty value for '--id='.", usage: usage)
+                }
+                customId = value
+            } else if arg.hasPrefix("-") {
+                return usageError("Unknown flag '\(arg)'.", usage: usage)
+            } else if sourceInput == nil {
                 sourceInput = arg
+            } else {
+                return usageError("Unexpected argument '\(arg)'.", usage: usage)
             }
             i += 1
         }
 
         guard let sourceInput, !sourceInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return CLIExecutionResult(
-                exitCode: 1,
-                stderr: "Usage: agymg import-skill <path-or-github-url> [--id <skill-id>] [--overwrite] [--json]"
-            )
+            return usageError("Missing <path-or-github-url>.", usage: usage)
         }
 
         let vault = VaultService()
@@ -458,6 +1361,7 @@ public enum CLIRunner {
 
     // MARK: - Subcommand: set
     private static func handleSet(args: [String], currentDirectoryPath: String) async -> CLIExecutionResult {
+        let usage = "agymg set [--project <path> | --global] [--enable-mcp <ids>] [--disable-mcp <ids>] [--enable-skill <ids>] [--disable-skill <ids>] [--enable-plugin <ids>] [--disable-plugin <ids>] [--json]"
         var requestedPath: String? = nil
         var isGlobal = false
         var outputJSON = false
@@ -479,48 +1383,61 @@ public enum CLIRunner {
         while i < args.count {
             let arg = args[i]
             switch arg {
+            case "--help", "-h":
+                return CLIExecutionResult(exitCode: 0, stdout: "Usage: \(usage)")
             case "--global":
                 isGlobal = true
             case "--json":
                 outputJSON = true
             case "--project":
-                if i + 1 < args.count {
-                    requestedPath = args[i + 1]
-                    i += 1
+                guard i + 1 < args.count, !args[i + 1].hasPrefix("-") else {
+                    return usageError("Missing value for '--project'.", usage: usage)
                 }
+                requestedPath = args[i + 1]
+                i += 1
             case "--enable-mcp":
-                if i + 1 < args.count {
-                    enableMCP.append(contentsOf: parseList(args[i + 1]))
-                    i += 1
+                guard i + 1 < args.count, !args[i + 1].hasPrefix("-") else {
+                    return usageError("Missing value for '--enable-mcp'.", usage: usage)
                 }
+                enableMCP.append(contentsOf: parseList(args[i + 1]))
+                i += 1
             case "--disable-mcp":
-                if i + 1 < args.count {
-                    disableMCP.append(contentsOf: parseList(args[i + 1]))
-                    i += 1
+                guard i + 1 < args.count, !args[i + 1].hasPrefix("-") else {
+                    return usageError("Missing value for '--disable-mcp'.", usage: usage)
                 }
+                disableMCP.append(contentsOf: parseList(args[i + 1]))
+                i += 1
             case "--enable-skill":
-                if i + 1 < args.count {
-                    enableSkill.append(contentsOf: parseList(args[i + 1]))
-                    i += 1
+                guard i + 1 < args.count, !args[i + 1].hasPrefix("-") else {
+                    return usageError("Missing value for '--enable-skill'.", usage: usage)
                 }
+                enableSkill.append(contentsOf: parseList(args[i + 1]))
+                i += 1
             case "--disable-skill":
-                if i + 1 < args.count {
-                    disableSkill.append(contentsOf: parseList(args[i + 1]))
-                    i += 1
+                guard i + 1 < args.count, !args[i + 1].hasPrefix("-") else {
+                    return usageError("Missing value for '--disable-skill'.", usage: usage)
                 }
+                disableSkill.append(contentsOf: parseList(args[i + 1]))
+                i += 1
             case "--enable-plugin":
-                if i + 1 < args.count {
-                    enablePlugin.append(contentsOf: parseList(args[i + 1]))
-                    i += 1
+                guard i + 1 < args.count, !args[i + 1].hasPrefix("-") else {
+                    return usageError("Missing value for '--enable-plugin'.", usage: usage)
                 }
+                enablePlugin.append(contentsOf: parseList(args[i + 1]))
+                i += 1
             case "--disable-plugin":
-                if i + 1 < args.count {
-                    disablePlugin.append(contentsOf: parseList(args[i + 1]))
-                    i += 1
+                guard i + 1 < args.count, !args[i + 1].hasPrefix("-") else {
+                    return usageError("Missing value for '--disable-plugin'.", usage: usage)
                 }
+                disablePlugin.append(contentsOf: parseList(args[i + 1]))
+                i += 1
             default:
                 if arg.hasPrefix("--project=") {
-                    requestedPath = String(arg.dropFirst("--project=".count))
+                    let val = String(arg.dropFirst("--project=".count))
+                    guard !val.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                        return usageError("Empty value for '--project='.", usage: usage)
+                    }
+                    requestedPath = val
                 } else if arg.hasPrefix("--enable-mcp=") {
                     enableMCP.append(contentsOf: parseList(String(arg.dropFirst("--enable-mcp=".count))))
                 } else if arg.hasPrefix("--disable-mcp=") {
@@ -533,6 +1450,10 @@ public enum CLIRunner {
                     enablePlugin.append(contentsOf: parseList(String(arg.dropFirst("--enable-plugin=".count))))
                 } else if arg.hasPrefix("--disable-plugin=") {
                     disablePlugin.append(contentsOf: parseList(String(arg.dropFirst("--disable-plugin=".count))))
+                } else if arg.hasPrefix("-") {
+                    return usageError("Unknown flag '\(arg)'.", usage: usage)
+                } else {
+                    return usageError("Unexpected argument '\(arg)'.", usage: usage)
                 }
             }
             i += 1
@@ -596,6 +1517,41 @@ public enum CLIRunner {
             if validPluginIds.contains(id) { return true }
             unknownIds.append("plugin:\(id)")
             return false
+        }
+
+        let hasAnyValidMutation = !validEnableMCP.isEmpty || !validDisableMCP.isEmpty
+            || !validEnableSkill.isEmpty || !validDisableSkill.isEmpty
+            || !validEnablePlugin.isEmpty || !validDisablePlugin.isEmpty
+
+        if !hasAnyValidMutation && !unknownIds.isEmpty {
+            let scopeName = isGlobal ? "global" : "project"
+            let rawPath = isGlobal ? nil : (targetRawPath ?? resolveCLIPath(nil, relativeTo: currentDirectoryPath))
+            let targetName: String
+            let targetId: String
+            if isGlobal {
+                targetName = "Global Core"
+                targetId = "global"
+            } else {
+                let (resolvedProject, _) = resolveOrCreateProject(for: rawPath ?? currentDirectoryPath, in: projects)
+                targetName = resolvedProject.name
+                targetId = resolvedProject.id
+            }
+            let response = CLISetResponse(
+                scope: scopeName,
+                targetId: targetId,
+                targetPath: rawPath,
+                enabledMCPs: [],
+                disabledMCPs: [],
+                enabledSkills: [],
+                disabledSkills: [],
+                enabledPlugins: [],
+                disabledPlugins: [],
+                unknownIds: unknownIds,
+                skippedDuplicateMCPs: [],
+                requiresSessionReloadForMCP: false,
+                message: "No changes applied to '\(targetName)'. Unknown IDs in Vault: \(unknownIds.joined(separator: ", "))."
+            )
+            return formatSetOutput(response, asJSON: outputJSON)
         }
 
         let serverMap = Dictionary(uniqueKeysWithValues: allServers.map { ($0.id, $0) })
@@ -801,24 +1757,45 @@ public enum CLIRunner {
         stdinData: Data?,
         currentDirectoryPath: String
     ) async -> CLIExecutionResult {
+        let usage = "agymg hook-session-start [--format antigravity|claude-text] [--project <path>]"
         var format = "antigravity"
         var requestedPath: String? = nil
 
         var i = 0
         while i < args.count {
             let arg = args[i]
-            if arg == "--format", i + 1 < args.count {
+            if arg == "--help" || arg == "-h" {
+                return CLIExecutionResult(exitCode: 0, stdout: "Usage: \(usage)")
+            } else if arg == "--format" {
+                guard i + 1 < args.count, !args[i + 1].hasPrefix("-") else {
+                    return usageError("Missing value for '--format'.", usage: usage)
+                }
                 format = args[i + 1].lowercased()
                 i += 1
             } else if arg.hasPrefix("--format=") {
                 format = String(arg.dropFirst("--format=".count)).lowercased()
-            } else if arg == "--project", i + 1 < args.count {
+            } else if arg == "--project" {
+                guard i + 1 < args.count, !args[i + 1].hasPrefix("-") else {
+                    return usageError("Missing value for '--project'.", usage: usage)
+                }
                 requestedPath = args[i + 1]
                 i += 1
             } else if arg.hasPrefix("--project=") {
-                requestedPath = String(arg.dropFirst("--project=".count))
+                let val = String(arg.dropFirst("--project=".count))
+                guard !val.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    return usageError("Empty value for '--project='.", usage: usage)
+                }
+                requestedPath = val
+            } else if arg.hasPrefix("-") {
+                return usageError("Unknown flag '\(arg)'.", usage: usage)
+            } else {
+                return usageError("Unexpected argument '\(arg)'.", usage: usage)
             }
             i += 1
+        }
+
+        guard format == "antigravity" || format == "claude-text" else {
+            return usageError("Unsupported format '\(format)'. Expected 'antigravity' or 'claude-text'.", usage: usage)
         }
 
         // Extract workspace path from stdin JSON payload if not explicitly passed
@@ -880,22 +1857,43 @@ public enum CLIRunner {
 
     // MARK: - Subcommand: install-app
     private static func handleInstallApp(args: [String], currentDirectoryPath: String) -> CLIExecutionResult {
+        let usage = "agymg install-app [--dest <dir>] [--source <path>]"
         var customDestDir: String? = nil
         var customSourceApp: String? = nil
 
         var i = 0
         while i < args.count {
             let arg = args[i]
-            if arg == "--dest", i + 1 < args.count {
+            if arg == "--help" || arg == "-h" {
+                return CLIExecutionResult(exitCode: 0, stdout: "Usage: \(usage)")
+            } else if arg == "--dest" {
+                guard i + 1 < args.count, !args[i + 1].hasPrefix("-") else {
+                    return usageError("Missing value for '--dest'.", usage: usage)
+                }
                 customDestDir = args[i + 1]
                 i += 1
             } else if arg.hasPrefix("--dest=") {
-                customDestDir = String(arg.dropFirst("--dest=".count))
-            } else if arg == "--source", i + 1 < args.count {
+                let val = String(arg.dropFirst("--dest=".count))
+                guard !val.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    return usageError("Empty value for '--dest='.", usage: usage)
+                }
+                customDestDir = val
+            } else if arg == "--source" {
+                guard i + 1 < args.count, !args[i + 1].hasPrefix("-") else {
+                    return usageError("Missing value for '--source'.", usage: usage)
+                }
                 customSourceApp = args[i + 1]
                 i += 1
             } else if arg.hasPrefix("--source=") {
-                customSourceApp = String(arg.dropFirst("--source=".count))
+                let val = String(arg.dropFirst("--source=".count))
+                guard !val.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    return usageError("Empty value for '--source='.", usage: usage)
+                }
+                customSourceApp = val
+            } else if arg.hasPrefix("-") {
+                return usageError("Unknown flag '\(arg)'.", usage: usage)
+            } else {
+                return usageError("Unexpected argument '\(arg)'.", usage: usage)
             }
             i += 1
         }
@@ -956,8 +1954,21 @@ public enum CLIRunner {
         }
 
         let destAppURL = destDirURL.appendingPathComponent("agymg.app", isDirectory: true)
+        let destBinaryURL = destAppURL.appendingPathComponent("Contents/MacOS/agymg")
+
         if sourceApp.resolvingSymlinksInPath().path == destAppURL.resolvingSymlinksInPath().path {
-            return CLIExecutionResult(exitCode: 0, stdout: "agymg.app is already installed at \(destAppURL.path)")
+            var outputLines = ["agymg.app is already installed at \(destAppURL.path)"]
+            if !PathConstants.isRunningUnderTests && customDestDir == nil {
+                if let linked = ensureCLISymlink(to: destBinaryURL) {
+                    outputLines.append("CLI symlink: \(linked.path) -> \(destBinaryURL.path)")
+                }
+            }
+            return CLIExecutionResult(exitCode: 0, stdout: outputLines.joined(separator: "\n"))
+        }
+
+        // Gracefully stop any running GUI instance before replacing the app bundle (never kills this CLI process).
+        if !PathConstants.isRunningUnderTests {
+            stopRunningGUIInstances()
         }
 
         if fm.fileExists(atPath: destAppURL.path) {
@@ -981,45 +1992,157 @@ public enum CLIRunner {
             return CLIExecutionResult(exitCode: 1, stderr: "Failed to copy agymg.app: \(error.localizedDescription)")
         }
 
-        let xattr = Process()
-        xattr.executableURL = URL(fileURLWithPath: "/usr/bin/xattr")
-        xattr.arguments = ["-cr", destAppURL.path]
-        xattr.standardOutput = Pipe()
-        xattr.standardError = Pipe()
-        try? xattr.run()
-        xattr.waitUntilExit()
+        let infoPlistPath = destAppURL.appendingPathComponent("Contents/Info.plist").path
+        if fm.fileExists(atPath: infoPlistPath) {
+            let verify = Process()
+            verify.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+            verify.arguments = ["--verify", "--deep", "--strict", destAppURL.path]
+            verify.standardOutput = Pipe()
+            verify.standardError = Pipe()
+            try? verify.run()
+            verify.waitUntilExit()
+            if verify.terminationStatus != 0 {
+                // Clear extended attributes BEFORE re-signing (never after).
+                let xattr = Process()
+                xattr.executableURL = URL(fileURLWithPath: "/usr/bin/xattr")
+                xattr.arguments = ["-cr", destAppURL.path]
+                xattr.standardOutput = Pipe()
+                xattr.standardError = Pipe()
+                try? xattr.run()
+                xattr.waitUntilExit()
 
-        let verify = Process()
-        verify.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
-        verify.arguments = ["--verify", "--deep", "--strict", destAppURL.path]
-        verify.standardOutput = Pipe()
-        verify.standardError = Pipe()
-        try? verify.run()
-        verify.waitUntilExit()
-        if verify.terminationStatus != 0 {
-            let resign = Process()
-            resign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
-            resign.arguments = ["--force", "--deep", "--sign", "-", "--timestamp=none", destAppURL.path]
-            resign.standardOutput = Pipe()
-            resign.standardError = Pipe()
-            try? resign.run()
-            resign.waitUntilExit()
+                let resign = Process()
+                resign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+                resign.arguments = [
+                    "--force", "--deep",
+                    "-i", "com.nikolastanojevic.agymg",
+                    "-r", "=designated => identifier \"com.nikolastanojevic.agymg\"",
+                    "-s", "-",
+                    destAppURL.path
+                ]
+                resign.standardOutput = Pipe()
+                resign.standardError = Pipe()
+                try? resign.run()
+                resign.waitUntilExit()
+            }
         }
 
+        var outputLines = ["Installed agymg.app to \(destAppURL.path)"]
+        if !PathConstants.isRunningUnderTests && customDestDir == nil {
+            if let linked = ensureCLISymlink(to: destBinaryURL) {
+                outputLines.append("Linked CLI binary: \(linked.path) -> \(destBinaryURL.path)")
+            }
+        }
         return CLIExecutionResult(
             exitCode: 0,
-            stdout: "Installed agymg.app to \(destAppURL.path)"
+            stdout: outputLines.joined(separator: "\n")
         )
+    }
+
+    private static func stopRunningGUIInstances() {
+        let selfPID = ProcessInfo.processInfo.processIdentifier
+        let runningApps = NSRunningApplication.runningApplications(withBundleIdentifier: "com.nikolastanojevic.agymg")
+            .filter { $0.processIdentifier != selfPID }
+        guard !runningApps.isEmpty else { return }
+
+        for app in runningApps {
+            _ = app.terminate()
+        }
+
+        let deadline = Date().addingTimeInterval(2.0)
+        while Date() < deadline && runningApps.contains(where: { !$0.isTerminated }) {
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+
+        let stubborn = runningApps.filter { !$0.isTerminated }
+        if !stubborn.isEmpty {
+            for app in stubborn {
+                _ = app.forceTerminate()
+            }
+            let forceDeadline = Date().addingTimeInterval(0.5)
+            while Date() < forceDeadline && stubborn.contains(where: { !$0.isTerminated }) {
+                Thread.sleep(forTimeInterval: 0.05)
+            }
+        }
+    }
+
+    @discardableResult
+    internal static func ensureCLISymlink(
+        to binaryURL: URL,
+        candidateBinDirs: [URL]? = nil,
+        fileManager: FileManager = .default
+    ) -> URL? {
+        guard fileManager.fileExists(atPath: binaryURL.path) else { return nil }
+        let dirs = candidateBinDirs ?? [
+            URL(fileURLWithPath: "/opt/homebrew/bin", isDirectory: true),
+            URL(fileURLWithPath: "/usr/local/bin", isDirectory: true),
+            PathConstants.effectiveHomeDirectory.appendingPathComponent(".local/bin", isDirectory: true)
+        ]
+
+        func isBrewCellarSymlink(at url: URL) -> Bool {
+            guard let target = try? fileManager.destinationOfSymbolicLink(atPath: url.path) else { return false }
+            return target.contains("Cellar/agymg")
+        }
+
+        func replaceSymlink(at linkURL: URL) -> Bool {
+            if fileManager.fileExists(atPath: linkURL.path) || (try? fileManager.destinationOfSymbolicLink(atPath: linkURL.path)) != nil {
+                guard (try? fileManager.removeItem(at: linkURL)) != nil else { return false }
+            }
+            do {
+                try fileManager.createSymbolicLink(atPath: linkURL.path, withDestinationPath: binaryURL.path)
+                return true
+            } catch {
+                return false
+            }
+        }
+
+        // 1. Prefer updating an existing non-Cellar CLI symlink so the user's current PATH entry stays fresh.
+        for dir in dirs where fileManager.isWritableFile(atPath: dir.path) {
+            let linkURL = dir.appendingPathComponent("agymg")
+            if (try? fileManager.destinationOfSymbolicLink(atPath: linkURL.path)) != nil,
+               !isBrewCellarSymlink(at: linkURL) {
+                if replaceSymlink(at: linkURL) {
+                    return linkURL
+                }
+            }
+        }
+
+        // 2. Otherwise link into the first writable standard bin directory without clobbering a Homebrew Cellar link.
+        for dir in dirs {
+            var isDir: ObjCBool = false
+            if !fileManager.fileExists(atPath: dir.path, isDirectory: &isDir) {
+                if dir.path.hasSuffix("/.local/bin") {
+                    try? fileManager.createDirectory(at: dir, withIntermediateDirectories: true)
+                } else {
+                    continue
+                }
+            } else if !isDir.boolValue {
+                continue
+            }
+            guard fileManager.isWritableFile(atPath: dir.path) else { continue }
+            let linkURL = dir.appendingPathComponent("agymg")
+            if isBrewCellarSymlink(at: linkURL) {
+                continue
+            }
+            if replaceSymlink(at: linkURL) {
+                return linkURL
+            }
+        }
+
+        return nil
     }
 
     // MARK: - Subcommand: uninstall
     private static func handleUninstall(args: [String]) async -> CLIExecutionResult {
+        let usage = "agymg uninstall --restore [--purge-vault] [--json]"
         var restore = false
         var purgeVault = false
         var outputJSON = false
 
         for arg in args {
             switch arg {
+            case "--help", "-h":
+                return CLIExecutionResult(exitCode: 0, stdout: "Usage: \(usage)")
             case "--restore":
                 restore = true
             case "--purge-vault":
@@ -1027,17 +2150,14 @@ public enum CLIRunner {
             case "--json":
                 outputJSON = true
             default:
-                return CLIExecutionResult(
-                    exitCode: 1,
-                    stderr: "Unknown flag '\(arg)' for 'uninstall'. Usage: agymg uninstall --restore [--purge-vault] [--json]"
-                )
+                return usageError("Unknown flag '\(arg)' for 'uninstall'.", usage: usage)
             }
         }
 
         guard restore else {
             return CLIExecutionResult(
-                exitCode: 1,
-                stderr: "Usage: agymg uninstall --restore [--purge-vault] [--json]\nPass --restore to convert symlinked skills/plugins back into standalone directories and clean agymg wrappers and hooks."
+                exitCode: 2,
+                stderr: "Usage: \(usage)\nPass --restore to convert symlinked skills/plugins back into standalone directories and clean agymg wrappers and hooks."
             )
         }
 
@@ -1140,9 +2260,8 @@ public enum CLIRunner {
             globalPluginIds: globalSelection.enabledPluginIds
         )
 
-        // Save active context only if Vault already exists (when readOnly) or unconditionally for interactive brief
-        let vaultAlreadyExists = FileManager.default.fileExists(atPath: PathConstants.vaultDirectory.path)
-        if !readOnly || vaultAlreadyExists {
+        // Strictly honor readOnly: never write active_context.json during read-only hooks/queries.
+        if !readOnly {
             let context = ActiveWorkspaceContext(
                 projectPath: project.path,
                 projectId: project.id,
@@ -1459,105 +2578,105 @@ public enum CLIRunner {
     }
 
     private static func formatSetOutput(_ response: CLISetResponse, asJSON: Bool) -> CLIExecutionResult {
+        let hasUnknowns = !response.unknownIds.isEmpty
+        let exitCode: Int32 = hasUnknowns ? 1 : 0
+        let stderr = hasUnknowns
+            ? "Error: Unknown resource ID(s) in Vault: \(response.unknownIds.joined(separator: ", "))"
+            : ""
+
         if asJSON {
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-            if let data = try? encoder.encode(response),
-               let str = String(data: data, encoding: .utf8) {
-                return CLIExecutionResult(exitCode: 0, stdout: str)
+            if let str = encodePrettyJSON(response) {
+                return CLIExecutionResult(exitCode: exitCode, stdout: str, stderr: stderr)
             }
         }
-        return CLIExecutionResult(exitCode: 0, stdout: response.message)
+        return CLIExecutionResult(exitCode: exitCode, stdout: response.message, stderr: stderr)
     }
 
-    private static func buildUserRadarMarkdown(_ brief: CLIBriefResponse) -> String {
-        let globalMCPIdSet = Set(brief.active.globalMCPs.map(\.id))
-        let projMCPIds = brief.active.projectMCPs.map(\.id).filter { !globalMCPIdSet.contains($0) }.sorted()
-        let globalMCPCount = globalMCPIdSet.count
+    private static func buildSlimSessionHookSummary(_ brief: CLIBriefResponse) -> String {
+        let globalMCPIds = brief.active.globalMCPs.map(\.id).sorted()
+        let globalMCPSet = Set(globalMCPIds)
+        let projMCPIds = brief.active.projectMCPs.map(\.id).filter { !globalMCPSet.contains($0) }.sorted()
 
-        let globalSkillIdSet = Set(brief.active.globalSkills.map(\.id))
+        let globalSkillIds = brief.active.globalSkills.map(\.id).sorted()
+        let globalSkillSet = Set(globalSkillIds)
         let projSkillIds = Set(brief.active.projectSkills.map(\.id))
             .union(brief.active.localSkills.map(\.id))
-            .subtracting(globalSkillIdSet)
+            .subtracting(globalSkillSet)
             .sorted()
-        let globalSkillCount = globalSkillIdSet.count
-        let projPluginIds = brief.active.projectPlugins.map(\.id).sorted()
 
-        let stackBadge = brief.project.stackLabels.isEmpty
+        let globalPluginIds = brief.active.globalPlugins.map(\.id).sorted()
+        let globalPluginSet = Set(globalPluginIds)
+        let projPluginIds = brief.active.projectPlugins.map(\.id).filter { !globalPluginSet.contains($0) }.sorted()
+
+        let stackSuffix = brief.project.stackLabels.isEmpty
             ? ""
             : " (\(brief.project.stackLabels.joined(separator: ", ")))"
 
-        let mcpPart: String
+        var lines: [String] = []
+        lines.append("[agymg] Workspace: \(brief.project.name)\(stackSuffix) — \(brief.project.path)")
+
+        let mcpSummary: String
         if projMCPIds.isEmpty {
-            mcpPart = "MCP: \(globalMCPCount) global"
+            mcpSummary = globalMCPIds.isEmpty ? "none" : "\(globalMCPIds.count) global (\(globalMCPIds.prefix(6).joined(separator: ", "))\(globalMCPIds.count > 6 ? ", ..." : ""))"
         } else {
-            mcpPart = "MCP: \(projMCPIds.joined(separator: ", ")) (+\(globalMCPCount) global)"
+            mcpSummary = "\(projMCPIds.joined(separator: ", ")) (+\(globalMCPIds.count) global)"
         }
+        lines.append("Active MCPs: \(mcpSummary)")
 
-        let skillsPart: String
+        let skillSummary: String
         if projSkillIds.isEmpty {
-            skillsPart = "Skills: \(globalSkillCount) global"
-        } else if projSkillIds.count <= 3 {
-            skillsPart = "Skills: \(projSkillIds.joined(separator: ", ")) (+\(globalSkillCount) global)"
+            skillSummary = "\(globalSkillIds.count) global"
+        } else if projSkillIds.count <= 6 {
+            skillSummary = "\(projSkillIds.joined(separator: ", ")) (+\(globalSkillIds.count) global)"
         } else {
-            skillsPart = "Skills: \(projSkillIds.count) proj (+\(globalSkillCount) global)"
+            skillSummary = "\(projSkillIds.prefix(6).joined(separator: ", ")) +\(projSkillIds.count - 6) more (+\(globalSkillIds.count) global)"
+        }
+        lines.append("Active Skills: \(skillSummary)")
+
+        if !projPluginIds.isEmpty || !globalPluginIds.isEmpty {
+            let pluginParts = projPluginIds.isEmpty
+                ? "\(globalPluginIds.count) global"
+                : "\(projPluginIds.joined(separator: ", ")) (+\(globalPluginIds.count) global)"
+            lines.append("Active Plugins: \(pluginParts)")
         }
 
-        var line1 = "> 📦 **\(brief.project.name)**\(stackBadge) · \(mcpPart) · \(skillsPart)"
-        if !projPluginIds.isEmpty {
-            line1 += " · Plugins: \(projPluginIds.joined(separator: ", "))"
-        }
-
-        let line2: String
         if !brief.recommendations.isEmpty {
-            let topRecs = brief.recommendations.prefix(3).map { "`\($0.id)`" }.joined(separator: ", ")
-            let stackContext = brief.project.stackLabels.isEmpty
-                ? "recognized tools for this repo"
-                : "detected \(brief.project.stackLabels.joined(separator: " + "))"
-            line2 = "> 💡 **Vault Suggestion:** \(stackContext) (suggested: \(topRecs)) — type `/vault` to configure."
+            let topRecs = brief.recommendations.prefix(3).map { "\($0.kind.rawValue):\($0.id)" }.joined(separator: ", ")
+            lines.append("Suggested (top \(min(3, brief.recommendations.count))): \(topRecs)")
         } else if brief.project.isEmptyProjectSetup {
-            let emptyDesc = brief.project.stackLabels.isEmpty
-                ? "no project-scoped MCPs or skills enabled yet — type `/vault` to browse the catalog."
-                : "detected \(brief.project.stackLabels.joined(separator: " + ")) project (0 active project MCPs/skills) — type `/vault` to configure."
-            line2 = "> 💡 **Vault Suggestion:** \(emptyDesc)"
-        } else {
-            let stackText = brief.project.stackLabels.isEmpty
-                ? "this repo"
-                : brief.project.stackLabels.joined(separator: " + ")
-            line2 = "> ✅ **Vault Radar:** All recommended tools for \(stackText) are active — type `/vault` to customize."
+            let stackDesc = brief.project.stackLabels.isEmpty ? "workspace" : brief.project.stackLabels.joined(separator: " + ")
+            lines.append("Note: 0 project-scoped MCPs/skills enabled for \(stackDesc).")
         }
 
-        return "\(line1)\n\(line2)"
-    }
+        // Include at most 2 concise workspace safety warnings (only when project has managed resources).
+        if !brief.project.isEmptyProjectSetup {
+            let projProfile = ProjectProfile(
+                id: brief.project.id,
+                name: brief.project.name,
+                path: brief.project.path,
+                enabledMCPServerIds: Set(brief.active.projectMCPs.map(\.id)),
+                enabledSkillIds: Set(brief.active.projectSkills.map(\.id)),
+                enabledPluginIds: Set(brief.active.projectPlugins.map(\.id))
+            )
+            let audit = ProjectAuditService().audit(project: projProfile)
+            let warnings = audit.items.compactMap { item -> String? in
+                guard item.status == .failed || item.status == .warning else { return nil }
+                if item.id == "gitignore" && projProfile.enabledMCPServerIds.isEmpty && item.status == .warning {
+                    return nil
+                }
+                return "\(item.title): \(item.detail)"
+            }
+            if !warnings.isEmpty {
+                lines.append("Warnings: \(warnings.prefix(2).joined(separator: "; "))")
+            }
+        }
 
-    private static func buildModelRadarSystemMessage(_ brief: CLIBriefResponse) -> String {
-        let userMarkdown = buildUserRadarMarkdown(brief)
-        let pMCP = brief.active.projectMCPs.map(\.id).joined(separator: ",")
-        let gMCP = brief.active.globalMCPs.map(\.id).joined(separator: ",")
-        let pSkills = (brief.active.projectSkills.map(\.id) + brief.active.localSkills.map(\.id)).joined(separator: ",")
-        let pPlugins = brief.active.projectPlugins.map(\.id).joined(separator: ",")
-        let recs = brief.recommendations.map { "\($0.kind.rawValue):\($0.id)" }.joined(separator: ",")
-        let inMCP = brief.vaultCatalog.inactiveMCPs.map(\.id).joined(separator: ",")
-        let inSkills = brief.vaultCatalog.inactiveSkills.map(\.id).joined(separator: ",")
-        let inPlugins = brief.vaultCatalog.inactivePlugins.map(\.id).joined(separator: ",")
-
-        return """
-        [agymg Vault Radar | project=\(brief.project.name) (\(brief.project.path))]
-        MANDATORY FIRST-TURN UI BANNER (CRITICAL):
-        Because Antigravity collapses SessionStart hook steps inside the 'Worked for Xs' group, the user cannot see this hook step directly.
-        Therefore, at the VERY TOP of your response to this turn (before your greeting or answer, even if the user only said "hi" or "hello"), you MUST output the following 2-line Vault Radar blockquote verbatim, followed by a blank line (this is an explicit UI feature configured by the user and does NOT violate any brevity or no-fluff rule; only skip it if the user's message is literally `/vault`, in which case output the full `/vault` report):
-
-        \(userMarkdown)
-
-        Active Project MCPs: [\(pMCP)] | Global MCPs: [\(gMCP)] | Project Skills: [\(pSkills)] | Project Plugins: [\(pPlugins)]
-        Recommended for repo: [\(recs)]
-        Inactive Vault Catalog -> MCPs: [\(inMCP)] | Skills: [\(inSkills)] | Plugins: [\(inPlugins)]
-        Proactive Rule: If the user triggers /vault, asks about active/available MCPs/skills/plugins, or works on a task covered by an inactive Vault resource, proactively suggest it or run `agymg brief --project "\(brief.project.path)" --json` and `agymg set --project "\(brief.project.path)" --enable-mcp <id> --enable-skill <id> --enable-plugin <id>`. If the user requests a specialized domain or task not covered by active or Vault skills, proactively search for top community skills via `find-skills` (`npx skills find <query>`) and offer to install the best match with `agymg import-skill <github-url>`.
-        """
+        lines.append("Tools: run /vault, 'agymg brief', 'agymg set', or 'agymg import-skill' (find-skills) when needed.")
+        return lines.joined(separator: "\n")
     }
 
     private static func formatAntigravitySessionStartJSON(_ brief: CLIBriefResponse) -> String {
-        let systemMsg = buildModelRadarSystemMessage(brief)
+        let systemMsg = buildSlimSessionHookSummary(brief)
 
         // Note: Do NOT include HookSystemMessage.metadata map<string, string> here;
         // Antigravity 2.0's utils.ScrubInternalFields (proto_utils.go:34) panics with
@@ -1580,14 +2699,18 @@ public enum CLIRunner {
     }
 
     private static func formatClaudeSessionStartText(_ brief: CLIBriefResponse) -> String {
-        let systemMsg = buildModelRadarSystemMessage(brief)
-        return "# Antigravity Vault Radar\n\n\(systemMsg)"
+        let systemMsg = buildSlimSessionHookSummary(brief)
+        return "# agymg Workspace\n\n\(systemMsg)"
     }
 
     public static let helpText = """
-    agymg — Proactive Antigravity & Claude Code Control Center CLI
+    agymg — Antigravity & Claude Code Control Center CLI
 
     USAGE:
+      agymg status [--project <path>] [--json]
+      agymg list [mcps|skills|plugins|projects] [--project <path>] [--json]
+      agymg sync [--project <path>] [--json]
+      agymg health [--project <path>] [--json]
       agymg brief [--project <path>] [--json]
       agymg set [--project <path> | --global] [options] [--json]
       agymg doctor [--project <path>] [--json]

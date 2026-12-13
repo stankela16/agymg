@@ -16,12 +16,34 @@ public final class LaunchAtLoginManager {
     public private(set) var status: SMAppService.Status = .notRegistered
     public var lastErrorMessage: String? = nil
 
+    private let statusProvider: () -> SMAppService.Status
+    private let registerAction: () throws -> Void
+    private let unregisterAction: () throws -> Void
+    private let bundleURLProvider: () -> URL
+
     public init() {
+        self.statusProvider = { SMAppService.mainApp.status }
+        self.registerAction = { try SMAppService.mainApp.register() }
+        self.unregisterAction = { try SMAppService.mainApp.unregister() }
+        self.bundleURLProvider = { Bundle.main.bundleURL }
+        refresh()
+    }
+
+    internal init(
+        statusProvider: @escaping () -> SMAppService.Status,
+        registerAction: @escaping () throws -> Void,
+        unregisterAction: @escaping () throws -> Void,
+        bundleURLProvider: @escaping () -> URL = { Bundle.main.bundleURL }
+    ) {
+        self.statusProvider = statusProvider
+        self.registerAction = registerAction
+        self.unregisterAction = unregisterAction
+        self.bundleURLProvider = bundleURLProvider
         refresh()
     }
 
     public func refresh() {
-        status = SMAppService.mainApp.status
+        status = statusProvider()
     }
 
     public var isEnabled: Bool {
@@ -29,30 +51,60 @@ public final class LaunchAtLoginManager {
             status == .enabled
         }
         set {
-            lastErrorMessage = nil
-            do {
-                if newValue {
-                    if SMAppService.mainApp.status != .enabled {
-                        try SMAppService.mainApp.register()
-                    }
-                } else {
-                    if SMAppService.mainApp.status == .enabled || SMAppService.mainApp.status == .requiresApproval {
-                        try SMAppService.mainApp.unregister()
-                    }
-                }
-            } catch {
-                if status == .notFound || error.localizedDescription.contains("Operation not permitted") {
-                    lastErrorMessage = "Apple SMAppService requires the app to be installed in /Applications and code-signed before registering as a Login Item."
-                } else {
-                    lastErrorMessage = error.localizedDescription
-                }
-            }
-            refresh()
+            setEnabled(newValue)
         }
     }
 
+    public func setEnabled(_ enabled: Bool) {
+        lastErrorMessage = nil
+        refresh()
+        do {
+            if enabled {
+                if status != .enabled {
+                    try registerAction()
+                }
+            } else {
+                if status == .enabled || status == .requiresApproval {
+                    try unregisterAction()
+                }
+            }
+        } catch {
+            refresh()
+            if status == .notFound || !isInstalledInApplications || error.localizedDescription.contains("Operation not permitted") {
+                lastErrorMessage = "Apple SMAppService requires the app to be installed in /Applications or ~/Applications and code-signed before registering as a Login Item."
+            } else {
+                lastErrorMessage = error.localizedDescription
+            }
+        }
+        refresh()
+    }
+
+    public func toggle() {
+        refresh()
+        setEnabled(status != .enabled)
+    }
+
     public var isInstalledInApplications: Bool {
-        Bundle.main.bundleURL.path.hasPrefix("/Applications")
+        Self.isInstalledInApplications(bundleURL: bundleURLProvider())
+    }
+
+    nonisolated public static func isInstalledInApplications(
+        bundleURL: URL,
+        homeDirectory: URL = PathConstants.homeDirectory
+    ) -> Bool {
+        let stdPath = bundleURL.standardizedFileURL.path
+        let resolvedPath = bundleURL.resolvingSymlinksInPath().path
+        let userAppsStd = homeDirectory.appendingPathComponent("Applications", isDirectory: true).standardizedFileURL.path
+        let userAppsResolved = homeDirectory.appendingPathComponent("Applications", isDirectory: true).resolvingSymlinksInPath().path
+
+        let prefixes = [
+            "/Applications/",
+            userAppsStd.hasSuffix("/") ? userAppsStd : userAppsStd + "/",
+            userAppsResolved.hasSuffix("/") ? userAppsResolved : userAppsResolved + "/"
+        ]
+        return prefixes.contains { prefix in
+            stdPath.hasPrefix(prefix) || resolvedPath.hasPrefix(prefix)
+        }
     }
 
     public var statusDescription: String {
@@ -64,7 +116,7 @@ public final class LaunchAtLoginManager {
         case .requiresApproval:
             return "Requires approval in macOS System Settings"
         case .notFound:
-            return "Not configured (Requires installation in /Applications)"
+            return "Not configured (Requires installation in /Applications or ~/Applications)"
         @unknown default:
             return "Unknown status"
         }

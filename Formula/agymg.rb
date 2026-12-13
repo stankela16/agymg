@@ -1,7 +1,7 @@
 class Agymg < Formula
   desc "Share MCP servers, skills, and plugins across Claude Code and Antigravity"
   homepage "https://github.com/stankela16/agymg"
-  url "https://github.com/stankela16/agymg/archive/refs/tags/v1.0.1.tar.gz"
+  url "https://github.com/stankela16/agymg/archive/refs/tags/v2.0.0.tar.gz"
   sha256 "fc44b9b697b0b8ed423c6a006480504804017977cd8b0b00c16d94f915ff6b27"
   license "MIT"
   head "https://github.com/stankela16/agymg.git", branch: "main"
@@ -25,6 +25,6 @@ class Agymg < Formula
   end
 
   test do
-    assert_match "agymg 1.0.1", shell_output("#{bin}/agymg --version")
+    assert_match "agymg 2.0.0", shell_output("#{bin}/agymg --version")
   end
 end

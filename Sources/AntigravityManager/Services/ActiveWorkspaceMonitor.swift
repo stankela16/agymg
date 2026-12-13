@@ -3,9 +3,62 @@ import AppKit
 
 @MainActor
 public final class ActiveWorkspaceMonitor {
+    private struct CachedDerivedDataEntry: Sendable {
+        let modified: Date
+        let workspacePath: String?
+    }
+
+    private final class DerivedDataPlistCache: @unchecked Sendable {
+        static let shared = DerivedDataPlistCache()
+        private let lock = NSLock()
+        private var entries: [String: CachedDerivedDataEntry] = [:]
+        private var parseCount: Int = 0
+
+        func cachedPath(for plistPath: String, modified: Date) -> (hit: Bool, path: String?) {
+            lock.lock()
+            defer { lock.unlock() }
+            guard let entry = entries[plistPath], entry.modified == modified else {
+                return (false, nil)
+            }
+            return (true, entry.workspacePath)
+        }
+
+        func store(plistPath: String, modified: Date, workspacePath: String?) {
+            lock.lock()
+            entries[plistPath] = CachedDerivedDataEntry(modified: modified, workspacePath: workspacePath)
+            parseCount += 1
+            lock.unlock()
+        }
+
+        func prune(under rootPrefix: String, keeping activePlistPaths: Set<String>) {
+            lock.lock()
+            for key in entries.keys where key.hasPrefix(rootPrefix) && !activePlistPaths.contains(key) {
+                entries.removeValue(forKey: key)
+            }
+            lock.unlock()
+        }
+
+        func clear() {
+            lock.lock()
+            entries.removeAll()
+            parseCount = 0
+            lock.unlock()
+        }
+
+        var totalParseCount: Int {
+            lock.lock()
+            defer { lock.unlock() }
+            return parseCount
+        }
+    }
+
     private weak var appState: AppState?
     private nonisolated(unsafe) var distributedObserver: NSObjectProtocol?
     private nonisolated(unsafe) var workspaceObserver: NSObjectProtocol?
+    private nonisolated(unsafe) var focusDebounceTask: Task<Void, Never>?
+
+    /// Debounce interval for app activation events to avoid redundant disk reads on rapid Cmd+Tab switching.
+    public var focusDebounceNanoseconds: UInt64 = 300_000_000
 
     public init(appState: AppState? = nil) {
         self.appState = appState
@@ -41,9 +94,35 @@ public final class ActiveWorkspaceMonitor {
 
             guard Self.isRelevantIDE(bundleId: bundleId, appName: appName) else { return }
             Task { @MainActor [weak self] in
-                await self?.checkIDefocusWorkspace(bundleId: bundleId, appName: appName)
+                self?.scheduleFocusCheck(bundleId: bundleId, appName: appName)
             }
         }
+    }
+
+    public func scheduleFocusCheck(bundleId: String, appName: String) {
+        focusDebounceTask?.cancel()
+        let delay = focusDebounceNanoseconds
+        focusDebounceTask = Task { @MainActor [weak self] in
+            if delay > 0 {
+                try? await Task.sleep(nanoseconds: delay)
+            }
+            guard !Task.isCancelled, let self else { return }
+            await self.checkIDefocusWorkspace(bundleId: bundleId, appName: appName)
+        }
+    }
+
+    nonisolated public static func isDeveloperTerminal(bundleId: String, appName: String) -> Bool {
+        let lowerBundle = bundleId.lowercased()
+        let lowerName = appName.lowercased()
+        return lowerBundle.contains("com.mitchellh.ghostty")
+            || lowerBundle.contains("com.googlecode.iterm2")
+            || lowerBundle.contains("dev.warp.warp")
+            || lowerBundle == "com.apple.terminal"
+            || lowerName == "ghostty"
+            || lowerName == "iterm2"
+            || lowerName == "iterm"
+            || lowerName == "warp"
+            || lowerName == "terminal"
     }
 
     nonisolated public static func isRelevantIDE(bundleId: String, appName: String) -> Bool {
@@ -70,9 +149,12 @@ public final class ActiveWorkspaceMonitor {
             || lowerName == "xcode"
             || lowerName.contains("windsurf")
             || lowerName == "zed"
+            || isDeveloperTerminal(bundleId: lowerBundle, appName: lowerName)
     }
 
     public func stop() {
+        focusDebounceTask?.cancel()
+        focusDebounceTask = nil
         if let distributedObserver {
             DistributedNotificationCenter.default().removeObserver(distributedObserver)
             self.distributedObserver = nil
@@ -84,6 +166,7 @@ public final class ActiveWorkspaceMonitor {
     }
 
     deinit {
+        focusDebounceTask?.cancel()
         if let distributedObserver {
             DistributedNotificationCenter.default().removeObserver(distributedObserver)
         }
@@ -192,7 +275,7 @@ public final class ActiveWorkspaceMonitor {
                 targetedStorageFiles.append(profDir.appendingPathComponent("home/Library/Application Support/Code/User/globalStorage/storage.json"))
             }
         } else if lowerBundle.contains("antigravity") || lowerName.contains("antigravity") {
-            // Antigravity Agent Hub app -> check active_context.json written by SessionStart hook / CLI
+            // Antigravity Agent Hub app -> check active_context.json written by CLI
             let activeCtxURL = PathConstants.activeContextFile
             if let data = try? Data(contentsOf: activeCtxURL) {
                 let decoder = JSONDecoder()
@@ -201,6 +284,18 @@ public final class ActiveWorkspaceMonitor {
                    !ctx.projectPath.isEmpty,
                    fm.fileExists(atPath: ctx.projectPath) {
                     return (ctx.projectPath, ctx.source)
+                }
+            }
+        } else if isDeveloperTerminal(bundleId: lowerBundle, appName: lowerName) {
+            // Developer terminals (Ghostty, iTerm2, Warp, Terminal) running Claude Code / OpenCode CLI
+            let activeCtxURL = PathConstants.activeContextFile
+            if let data = try? Data(contentsOf: activeCtxURL) {
+                let decoder = JSONDecoder()
+                decoder.dateDecodingStrategy = .iso8601
+                if let ctx = try? decoder.decode(ActiveWorkspaceContext.self, from: data),
+                   !ctx.projectPath.isEmpty,
+                   fm.fileExists(atPath: ctx.projectPath) {
+                    return (ctx.projectPath, "terminal")
                 }
             }
         }
@@ -262,6 +357,14 @@ public final class ActiveWorkspaceMonitor {
         return storageFiles
     }
 
+    nonisolated public static func clearDerivedDataCache() {
+        DerivedDataPlistCache.shared.clear()
+    }
+
+    nonisolated internal static var derivedDataPlistParseCount: Int {
+        DerivedDataPlistCache.shared.totalParseCount
+    }
+
     nonisolated public static func detectLatestXcodeDerivedDataWorkspaceEntry(
         home: URL = PathConstants.effectiveHomeDirectory
     ) -> (path: String, modified: Date)? {
@@ -275,28 +378,49 @@ public final class ActiveWorkspaceMonitor {
             return nil
         }
 
+        let cache = DerivedDataPlistCache.shared
+        var activePlistPaths: Set<String> = []
         var candidates: [(path: String, modified: Date)] = []
+
         for dir in subdirs {
             let plistURL = dir.appendingPathComponent("info.plist")
             guard fm.fileExists(atPath: plistURL.path),
                   let attrs = try? fm.attributesOfItem(atPath: plistURL.path),
-                  let modDate = attrs[.modificationDate] as? Date,
-                  let data = try? Data(contentsOf: plistURL),
-                  let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any],
-                  let rawWorkspacePath = plist["WorkspacePath"] as? String,
-                  !rawWorkspacePath.isEmpty else {
+                  let modDate = attrs[.modificationDate] as? Date else {
                 continue
             }
 
-            var resolvedURL = URL(fileURLWithPath: rawWorkspacePath)
-            let ext = resolvedURL.pathExtension.lowercased()
-            if ext == "xcodeproj" || ext == "xcworkspace" {
-                resolvedURL = resolvedURL.deletingLastPathComponent()
+            let plistPath = plistURL.path
+            activePlistPaths.insert(plistPath)
+
+            let cached = cache.cachedPath(for: plistPath, modified: modDate)
+            let resolvedPath: String?
+            if cached.hit {
+                resolvedPath = cached.path
+            } else {
+                var parsedPath: String? = nil
+                if let data = try? Data(contentsOf: plistURL),
+                   let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any],
+                   let rawWorkspacePath = plist["WorkspacePath"] as? String,
+                   !rawWorkspacePath.isEmpty {
+                    var resolvedURL = URL(fileURLWithPath: rawWorkspacePath)
+                    let ext = resolvedURL.pathExtension.lowercased()
+                    if ext == "xcodeproj" || ext == "xcworkspace" {
+                        resolvedURL = resolvedURL.deletingLastPathComponent()
+                    }
+                    parsedPath = resolvedURL.path
+                }
+                cache.store(plistPath: plistPath, modified: modDate, workspacePath: parsedPath)
+                resolvedPath = parsedPath
             }
-            if fm.fileExists(atPath: resolvedURL.path) {
-                candidates.append((resolvedURL.path, modDate))
+
+            if let resolvedPath, fm.fileExists(atPath: resolvedPath) {
+                candidates.append((resolvedPath, modDate))
             }
         }
+
+        let rootPrefix = derivedDataRoot.path.hasSuffix("/") ? derivedDataRoot.path : derivedDataRoot.path + "/"
+        cache.prune(under: rootPrefix, keeping: activePlistPaths)
 
         return candidates.max(by: { $0.modified < $1.modified })
     }
