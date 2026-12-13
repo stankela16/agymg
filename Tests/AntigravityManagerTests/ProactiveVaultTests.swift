@@ -422,15 +422,16 @@ final class ProactiveVaultTests: XCTestCase {
             sysMsgObj?["metadata"],
             "Antigravity 2.0 language_server ScrubInternalFields panics on HookSystemMessage.metadata map<string, string>"
         )
-        XCTAssertTrue(modelMsg.contains("> 📦 **radar-test-app**"), "Model systemMessage must embed first-turn UI banner with project name")
-        XCTAssertTrue(modelMsg.contains("> 💡 **Vault Suggestion:**"), "Model systemMessage must show proactive suggestion for empty Swift project")
+        XCTAssertTrue(modelMsg.contains("[agymg] Workspace: radar-test-app"), "Slim hook systemMessage must include workspace header")
+        XCTAssertTrue(modelMsg.contains("Suggested (top"), "Slim hook systemMessage must show proactive suggestions for empty Swift project")
         XCTAssertTrue(modelMsg.contains("build-macos-apps"), "Model systemMessage must include recommended resources")
+        XCTAssertFalse(modelMsg.contains("MANDATORY FIRST-TURN UI BANNER"), "Slim hook must omit legacy mandatory banner prompt injection")
+        XCTAssertLessThan(modelMsg.components(separatedBy: .newlines).count, 15, "Slim hook output must stay concise (<15 lines)")
         XCTAssertFalse(agyRes.stdout.contains("ghp_SUPER_SECRET_TOKEN_111"), "Hook output must never leak tokens")
 
-        // Verify active_context.json was written
+        // Verify read-only hook-session-start does NOT mutate active_context.json
         let savedContext = await vault.loadActiveContext()
-        XCTAssertEqual(savedContext?.projectId, "radar-test-app")
-        XCTAssertEqual(savedContext?.projectPath, projDir.path)
+        XCTAssertNil(savedContext, "Read-only hook-session-start must not create or mutate active_context.json")
 
         // 2. Claude text format + snake_case workspace_paths with file:// URI
         let claudeStdin = try JSONSerialization.data(withJSONObject: ["workspace_paths": ["file://\(projDir.path)"]])
@@ -439,8 +440,8 @@ final class ProactiveVaultTests: XCTestCase {
             stdinData: claudeStdin
         )
         XCTAssertEqual(claudeRes.exitCode, 0)
-        XCTAssertTrue(claudeRes.stdout.contains("# Antigravity Vault Radar"))
-        XCTAssertTrue(claudeRes.stdout.contains("radar-test-app"))
+        XCTAssertTrue(claudeRes.stdout.contains("# agymg Workspace"))
+        XCTAssertTrue(claudeRes.stdout.contains("[agymg] Workspace: radar-test-app"))
     }
 
     // MARK: - 4. ActiveWorkspaceMonitor & AppState Auto-Follow / Menubar UI Tests
@@ -609,7 +610,7 @@ final class ProactiveVaultTests: XCTestCase {
         let emptySetCmd = await CLIRunner.execute(arguments: ["agymg", "set", "--project", unregRoot.path])
         XCTAssertNotEqual(emptySetCmd.exitCode, 0)
 
-        // 5. `agymg set` with unknown resource IDs populates skippedUnknownIds and auto-registers project
+        // 5. `agymg set` with unknown resource IDs applies valid IDs, populates unknownIds, emits stderr error, and exits 1
         let setWithUnknowns = await CLIRunner.execute(
             arguments: [
                 "agymg", "set",
@@ -619,7 +620,8 @@ final class ProactiveVaultTests: XCTestCase {
                 "--json"
             ]
         )
-        XCTAssertEqual(setWithUnknowns.exitCode, 0)
+        XCTAssertEqual(setWithUnknowns.exitCode, 1)
+        XCTAssertFalse(setWithUnknowns.stderr.isEmpty)
         let decodedSet = try JSONDecoder().decode(CLISetResponse.self, from: Data(setWithUnknowns.stdout.utf8))
         XCTAssertTrue(decodedSet.enabledMCPs.contains("supabase"))
         XCTAssertTrue(decodedSet.unknownIds.contains("mcp:nonexistent-mcp-xyz"))
@@ -677,7 +679,8 @@ final class ProactiveVaultTests: XCTestCase {
             arguments: ["agymg", "hook-session-start", "--format", "claude-text", "--project", iosProjDir.path]
         )
         XCTAssertEqual(hookRes.exitCode, 0)
-        XCTAssertTrue(hookRes.stdout.contains("detected Xcode / iOS project (0 active project MCPs/skills)"))
+        XCTAssertTrue(hookRes.stdout.contains("[agymg] Workspace: mobile-client (Xcode / iOS)"))
+        XCTAssertTrue(hookRes.stdout.contains("Note: 0 project-scoped MCPs/skills enabled for Xcode / iOS."))
     }
 
     func testActiveWorkspaceMonitorAppSpecificProfileAndCursorResolution() async throws {

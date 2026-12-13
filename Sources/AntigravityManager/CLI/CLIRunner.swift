@@ -303,6 +303,8 @@ public struct CLIHealthResponse: Codable, Sendable, Equatable {
     public let p0Errors: [String]
     public let warnings: [String]
     public let doctor: CLIDoctorResponse
+    public let guardrails: [GuardrailIssue]
+    public let fixResults: [GuardrailFixResult]
 
     public init(
         status: String,
@@ -311,7 +313,9 @@ public struct CLIHealthResponse: Codable, Sendable, Equatable {
         driftCount: Int,
         p0Errors: [String],
         warnings: [String],
-        doctor: CLIDoctorResponse
+        doctor: CLIDoctorResponse,
+        guardrails: [GuardrailIssue] = [],
+        fixResults: [GuardrailFixResult] = []
     ) {
         self.status = status
         self.errorCount = errorCount
@@ -320,6 +324,8 @@ public struct CLIHealthResponse: Codable, Sendable, Equatable {
         self.p0Errors = p0Errors
         self.warnings = warnings
         self.doctor = doctor
+        self.guardrails = guardrails
+        self.fixResults = fixResults
     }
 }
 
@@ -1081,20 +1087,127 @@ public enum CLIRunner {
     }
 
     // MARK: - Subcommand: health
-    private static func handleHealth(args: [String], currentDirectoryPath: String) async -> CLIExecutionResult {
-        let usage = "agymg health [--project <path>] [--json]"
-        let parsed: (projectPath: String?, outputJSON: Bool, showHelp: Bool)
-        switch parseProjectAndJSONArgs(args, usage: usage) {
-        case .ok(let projectPath, let outputJSON, let showHelp):
-            parsed = (projectPath, outputJSON, showHelp)
-        case .error(let errorResult):
-            return errorResult
-        }
-        if parsed.showHelp {
-            return CLIExecutionResult(exitCode: 0, stdout: "Usage: \(usage)")
+    private struct DiagnosticsContext {
+        let servers: [MCPServerDefinition]
+        let globalSelection: GlobalSelection
+        let skills: [SkillDefinition]
+        let plugins: [PluginDefinition]
+        let projects: [ProjectProfile]
+        let targetProject: ProjectProfile?
+    }
+
+    private static func loadDiagnosticsContext(
+        requestedPath: String?,
+        currentDirectoryPath: String
+    ) async -> DiagnosticsContext {
+        let vault = VaultService()
+        let servers = await vault.loadServersReadOnly()
+        let globalSelection = await vault.loadGlobalSelection()
+        let skills = SkillScannerService().scanVaultSkills(readOnly: true)
+        let plugins = PluginScannerService().scanAllPlugins(projects: [], readOnly: true)
+        var projects = await vault.loadSavedProjectsWithoutTCC(allowingCWD: requestedPath)
+        var targetProject: ProjectProfile? = nil
+
+        if let requestedPath {
+            let resolvedPath = resolveCLIPath(requestedPath, relativeTo: currentDirectoryPath)
+            let (targetProj, _) = resolveOrCreateProject(for: resolvedPath, in: projects)
+            projects = [targetProj]
+            targetProject = targetProj
         }
 
-        let report = await buildDoctorReport(requestedPath: parsed.projectPath, currentDirectoryPath: currentDirectoryPath)
+        return DiagnosticsContext(
+            servers: servers,
+            globalSelection: globalSelection,
+            skills: skills,
+            plugins: plugins,
+            projects: projects,
+            targetProject: targetProject
+        )
+    }
+
+    private static func handleHealth(args: [String], currentDirectoryPath: String) async -> CLIExecutionResult {
+        let usage = "agymg health [--project <path>] [--fix] [--json]"
+        var requestedPath: String? = nil
+        var applyFixes = false
+        var outputJSON = false
+
+        var i = 0
+        while i < args.count {
+            let arg = args[i]
+            if arg == "--help" || arg == "-h" {
+                return CLIExecutionResult(exitCode: 0, stdout: "Usage: \(usage)")
+            } else if arg == "--json" {
+                outputJSON = true
+            } else if arg == "--fix" {
+                applyFixes = true
+            } else if arg == "--project" {
+                guard i + 1 < args.count, !args[i + 1].hasPrefix("-") else {
+                    return usageError("Missing value for '--project'.", usage: usage)
+                }
+                requestedPath = args[i + 1]
+                i += 1
+            } else if arg.hasPrefix("--project=") {
+                let value = String(arg.dropFirst("--project=".count))
+                guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    return usageError("Empty value for '--project='.", usage: usage)
+                }
+                requestedPath = value
+            } else if arg.hasPrefix("-") {
+                return usageError("Unknown flag '\(arg)'.", usage: usage)
+            } else {
+                return usageError("Unexpected argument '\(arg)'.", usage: usage)
+            }
+            i += 1
+        }
+
+        let ctx = await loadDiagnosticsContext(requestedPath: requestedPath, currentDirectoryPath: currentDirectoryPath)
+        let diagnostics = MCPDiagnosticsService()
+
+        var guardrails = diagnostics.scanGuardrails(
+            servers: ctx.servers,
+            globalServerIds: ctx.globalSelection.enabledMCPServerIds,
+            skills: ctx.skills,
+            globalSkillIds: ctx.globalSelection.enabledSkillIds,
+            projects: ctx.projects,
+            plugins: ctx.plugins,
+            globalPluginIds: ctx.globalSelection.enabledPluginIds
+        )
+
+        var fixResults: [GuardrailFixResult] = []
+        if applyFixes {
+            for issue in guardrails where issue.fixKind != nil {
+                fixResults.append(diagnostics.applyGuardrailFix(issue))
+            }
+            if fixResults.contains(where: \.succeeded) {
+                guardrails = diagnostics.scanGuardrails(
+                    servers: ctx.servers,
+                    globalServerIds: ctx.globalSelection.enabledMCPServerIds,
+                    skills: ctx.skills,
+                    globalSkillIds: ctx.globalSelection.enabledSkillIds,
+                    projects: ctx.projects,
+                    plugins: ctx.plugins,
+                    globalPluginIds: ctx.globalSelection.enabledPluginIds
+                )
+                notifyMenuBarApp(
+                    projectPath: ctx.targetProject?.path ?? currentDirectoryPath,
+                    projectId: ctx.targetProject?.id,
+                    projectName: ctx.targetProject?.name,
+                    source: "cli-health-fix",
+                    didMutateVault: true
+                )
+            }
+        }
+
+        let report = diagnostics.runDoctor(
+            servers: ctx.servers,
+            globalServerIds: ctx.globalSelection.enabledMCPServerIds,
+            skills: ctx.skills,
+            globalSkillIds: ctx.globalSelection.enabledSkillIds,
+            projects: ctx.projects,
+            plugins: ctx.plugins,
+            globalPluginIds: ctx.globalSelection.enabledPluginIds
+        )
+
         var p0Errors: [String] = []
         var warnings: [String] = []
 
@@ -1121,20 +1234,37 @@ public enum CLIRunner {
                 }
             }
         }
+        for issue in guardrails {
+            let line = "guardrail:\(issue.category.rawValue) — \(issue.title): \(issue.detail)"
+            switch issue.severity {
+            case .critical:
+                p0Errors.append(line)
+            case .warning:
+                warnings.append(line)
+            case .info:
+                break
+            }
+        }
 
-        let hasP0Errors = !p0Errors.isEmpty || report.status == "error" || report.errorCount > 0
+        let guardrailCriticals = guardrails.filter { $0.severity == .critical }.count
+        let guardrailWarnings = guardrails.filter { $0.severity == .warning }.count
+        let hasP0Errors = !p0Errors.isEmpty || report.status == "error" || report.errorCount > 0 || guardrailCriticals > 0
+        let hasWarnings = !warnings.isEmpty || report.status == "warning" || report.warningCount > 0 || guardrailWarnings > 0
+        let overallStatus = hasP0Errors ? "error" : (hasWarnings ? "warning" : "healthy")
         let exitCode: Int32 = hasP0Errors ? 1 : 0
         let response = CLIHealthResponse(
-            status: hasP0Errors ? "error" : report.status,
-            errorCount: max(report.errorCount, p0Errors.count),
-            warningCount: max(report.warningCount, warnings.count),
+            status: overallStatus,
+            errorCount: max(report.errorCount + guardrailCriticals, p0Errors.count),
+            warningCount: max(report.warningCount + guardrailWarnings, warnings.count),
             driftCount: report.driftIssues.count,
             p0Errors: p0Errors,
             warnings: warnings,
-            doctor: report
+            doctor: report,
+            guardrails: guardrails,
+            fixResults: fixResults
         )
 
-        if parsed.outputJSON {
+        if outputJSON {
             if let str = encodePrettyJSON(response, iso8601Dates: true) {
                 return CLIExecutionResult(exitCode: exitCode, stdout: str)
             }
@@ -1142,7 +1272,15 @@ public enum CLIRunner {
         }
 
         var lines: [String] = []
-        lines.append("agymg Health — \(response.status.uppercased()) (\(response.errorCount) P0 error(s), \(response.warningCount) warning(s), \(response.driftCount) drift)")
+        lines.append("agymg Health — \(response.status.uppercased()) (\(response.errorCount) P0 error(s), \(response.warningCount) warning(s), \(response.driftCount) drift, \(response.guardrails.count) guardrail(s))")
+        if !fixResults.isEmpty {
+            lines.append("")
+            lines.append("APPLIED FIXES (\(fixResults.count)):")
+            for fix in fixResults {
+                let tag = fix.succeeded ? "FIXED" : "FAILED"
+                lines.append("  [\(tag)] \(fix.issueId) — \(fix.message)")
+            }
+        }
         if !p0Errors.isEmpty {
             lines.append("")
             lines.append("P0 ERRORS (\(p0Errors.count)):")
@@ -1157,34 +1295,27 @@ public enum CLIRunner {
                 lines.append("  [WARN]  \(warn)")
             }
         }
-        if p0Errors.isEmpty && warnings.isEmpty {
-            lines.append("All MCP servers, workspace audits, and sync targets are healthy.")
+        let remainingFixableCount = guardrails.filter { $0.fixKind != nil }.count
+        if remainingFixableCount > 0 && !applyFixes {
+            lines.append("")
+            lines.append("Tip: Run 'agymg health --fix' to safely remediate \(remainingFixableCount) auto-fixable guardrail issue(s).")
+        }
+        if p0Errors.isEmpty && warnings.isEmpty && guardrails.isEmpty {
+            lines.append("All MCP servers, guardrails, workspace audits, and sync targets are healthy.")
         }
         return CLIExecutionResult(exitCode: exitCode, stdout: lines.joined(separator: "\n"))
     }
 
     private static func buildDoctorReport(requestedPath: String?, currentDirectoryPath: String) async -> CLIDoctorResponse {
-        let vault = VaultService()
-        let servers = await vault.loadServersReadOnly()
-        let globalSelection = await vault.loadGlobalSelection()
-        let skills = SkillScannerService().scanVaultSkills(readOnly: true)
-        let plugins = PluginScannerService().scanAllPlugins(projects: [], readOnly: true)
-        var projects = await vault.loadSavedProjectsWithoutTCC(allowingCWD: requestedPath)
-
-        if let requestedPath {
-            let resolvedPath = resolveCLIPath(requestedPath, relativeTo: currentDirectoryPath)
-            let (targetProj, _) = resolveOrCreateProject(for: resolvedPath, in: projects)
-            projects = [targetProj]
-        }
-
+        let ctx = await loadDiagnosticsContext(requestedPath: requestedPath, currentDirectoryPath: currentDirectoryPath)
         return MCPDiagnosticsService().runDoctor(
-            servers: servers,
-            globalServerIds: globalSelection.enabledMCPServerIds,
-            skills: skills,
-            globalSkillIds: globalSelection.enabledSkillIds,
-            projects: projects,
-            plugins: plugins,
-            globalPluginIds: globalSelection.enabledPluginIds
+            servers: ctx.servers,
+            globalServerIds: ctx.globalSelection.enabledMCPServerIds,
+            skills: ctx.skills,
+            globalSkillIds: ctx.globalSelection.enabledSkillIds,
+            projects: ctx.projects,
+            plugins: ctx.plugins,
+            globalPluginIds: ctx.globalSelection.enabledPluginIds
         )
     }
 
@@ -2710,7 +2841,7 @@ public enum CLIRunner {
       agymg status [--project <path>] [--json]
       agymg list [mcps|skills|plugins|projects] [--project <path>] [--json]
       agymg sync [--project <path>] [--json]
-      agymg health [--project <path>] [--json]
+      agymg health [--project <path>] [--fix] [--json]
       agymg brief [--project <path>] [--json]
       agymg set [--project <path> | --global] [options] [--json]
       agymg doctor [--project <path>] [--json]

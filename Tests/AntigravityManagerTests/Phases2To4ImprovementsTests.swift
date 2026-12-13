@@ -245,9 +245,9 @@ final class Phases2To4ImprovementsTests: XCTestCase {
         )
         XCTAssertTrue(driftBefore.hasDrift)
 
-        // CLI `agymg doctor --json` reports issues and NEVER leaks OAuth token or env secrets
+        // CLI `agymg doctor --json` exits 1 when status == "error" and NEVER leaks OAuth token or env secrets
         let doctorRes = await CLIRunner.execute(arguments: ["agymg", "doctor", "--json"])
-        XCTAssertEqual(doctorRes.exitCode, 0)
+        XCTAssertEqual(doctorRes.exitCode, 1)
         XCTAssertFalse(doctorRes.stdout.contains(secretOAuthToken), "Doctor output must never leak OAuth access_token")
         XCTAssertFalse(doctorRes.stdout.contains("refresh_SECRET_111"), "Doctor output must never leak refresh_token")
         XCTAssertFalse(doctorRes.stdout.contains(placeholderSecret), "Doctor output must never print raw env values")

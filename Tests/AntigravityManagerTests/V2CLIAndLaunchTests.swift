@@ -334,6 +334,88 @@ final class V2CLIAndLaunchTests: XCTestCase {
         XCTAssertTrue(brokenHealthText.stdout.contains("P0 ERRORS"))
     }
 
+    func testHealthScansGuardrailsAndAppliesSafeAutoFixes() async throws {
+        let projDir = try await seedSampleVault()
+        let syncRes = await CLIRunner.execute(arguments: ["agymg", "sync", "--json"])
+        XCTAssertEqual(syncRes.exitCode, 0, syncRes.stderr)
+
+        // 1. World-readable 0644 MCP backup (critical + auto-fixable)
+        let leakyBackup = PathConstants.globalConfigDirectory.appendingPathComponent("mcp_config.json.bak")
+        try #"{"mcpServers":{}}"#.write(to: leakyBackup, atomically: true, encoding: .utf8)
+        _ = Darwin.chmod(leakyBackup.path, 0o644)
+
+        // 2. Broken skill symlink (warning + auto-fixable)
+        try fm.createDirectory(at: PathConstants.globalSkillsDirectory, withIntermediateDirectories: true)
+        let brokenLink = PathConstants.globalSkillsDirectory.appendingPathComponent("stale-dangling-skill")
+        try fm.createSymbolicLink(atPath: brokenLink.path, withDestinationPath: "/nonexistent/vault/skills/stale-dangling-skill")
+
+        // 3. Stale deleted project in ~/.claude.json (warning + auto-fixable)
+        let deletedProjPath = PathConstants.defaultProjectsDirectory.appendingPathComponent("deleted-ghost-proj").path
+        let claudeConfigURL = PathConstants.claudeConfigFile
+        let claudeData = try Data(contentsOf: claudeConfigURL)
+        var claudeRoot = try XCTUnwrap(JSONSerialization.jsonObject(with: claudeData) as? [String: Any])
+        var claudeProjects = (claudeRoot["projects"] as? [String: Any]) ?? [:]
+        claudeProjects[deletedProjPath] = ["mcpServers": [:]]
+        claudeRoot["projects"] = claudeProjects
+        try PathConstants.writeSecureData(
+            try JSONSerialization.data(withJSONObject: claudeRoot, options: [.prettyPrinted, .sortedKeys]),
+            to: claudeConfigURL,
+            permissions: 0o600
+        )
+
+        // 4. Broken Claude Code hook (warning + manual remediation only)
+        let claudeSettings = PathConstants.claudeSettingsFile
+        try fm.createDirectory(at: claudeSettings.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let hookPayload: [String: Any] = [
+            "hooks": [
+                "SessionStart": [[
+                    "hooks": [["type": "command", "command": "/nonexistent/broken_hook_script.sh"]]
+                ]]
+            ]
+        ]
+        try JSONSerialization.data(withJSONObject: hookPayload).write(to: claudeSettings)
+
+        // Pre-fix: `agymg health --json` exits 1 (0644 backup is critical) and reports all 4 guardrails
+        let preFixRes = await CLIRunner.execute(arguments: ["agymg", "health", "--project", projDir.path, "--json"])
+        XCTAssertEqual(preFixRes.exitCode, 1)
+        let preFix = try JSONDecoder.v2ISO8601.decode(CLIHealthResponse.self, from: Data(preFixRes.stdout.utf8))
+        let preCategories = Set(preFix.guardrails.map(\.category))
+        XCTAssertTrue(preCategories.contains(.secretPermissions))
+        XCTAssertTrue(preCategories.contains(.brokenSymlink))
+        XCTAssertTrue(preCategories.contains(.staleProject))
+        XCTAssertTrue(preCategories.contains(.brokenHook))
+        XCTAssertTrue(preFix.fixResults.isEmpty)
+
+        // Apply `--fix`: fixes 0644 backup, broken symlink, and stale project; keeps live project + reports broken hook
+        let fixRes = await CLIRunner.execute(arguments: ["agymg", "health", "--project", projDir.path, "--fix", "--json"])
+        XCTAssertEqual(fixRes.exitCode, 0, "After fixing critical 0644 backup, only warning-level broken hook remains -> exit 0")
+        let postFix = try JSONDecoder.v2ISO8601.decode(CLIHealthResponse.self, from: Data(fixRes.stdout.utf8))
+        XCTAssertEqual(postFix.fixResults.count, 3)
+        XCTAssertTrue(postFix.fixResults.allSatisfy(\.succeeded))
+        XCTAssertTrue(postFix.guardrails.filter { $0.category == .secretPermissions }.isEmpty)
+        XCTAssertTrue(postFix.guardrails.filter { $0.category == .brokenSymlink }.isEmpty)
+        XCTAssertTrue(postFix.guardrails.filter { $0.category == .staleProject }.isEmpty)
+        XCTAssertEqual(postFix.guardrails.filter { $0.category == .brokenHook }.count, 1)
+
+        // Confirm disk permissions & cleanups
+        let bakAttrs = try fm.attributesOfItem(atPath: leakyBackup.path)
+        let bakMode = ((bakAttrs[.posixPermissions] as? NSNumber)?.intValue ?? 0) & 0o777
+        XCTAssertEqual(bakMode, 0o600)
+        XCTAssertNil(try? fm.destinationOfSymbolicLink(atPath: brokenLink.path))
+
+        let postClaudeData = try Data(contentsOf: claudeConfigURL)
+        let postClaudeRoot = try XCTUnwrap(JSONSerialization.jsonObject(with: postClaudeData) as? [String: Any])
+        let postClaudeProjects = try XCTUnwrap(postClaudeRoot["projects"] as? [String: Any])
+        XCTAssertNil(postClaudeProjects[deletedProjPath])
+        XCTAssertNotNil(postClaudeProjects[projDir.path])
+
+        // Version SSoT agreement check
+        XCTAssertEqual(PathConstants.appVersion, "2.0.0")
+        let verRes = await CLIRunner.execute(arguments: ["agymg", "--version"])
+        XCTAssertEqual(verRes.exitCode, 0)
+        XCTAssertEqual(verRes.stdout, "agymg 2.0.0")
+    }
+
     // MARK: - 5. Slim hook-session-start & Strict Read-Only Non-Mutation
 
     func testHookSessionStartIsReadOnlyAndSlimWithoutCatalogDumpOrMandatoryBanner() async throws {
