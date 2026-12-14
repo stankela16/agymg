@@ -607,6 +607,143 @@ final class V2SyncIntegrityTests: XCTestCase {
         XCTAssertFalse(watcher.isRunning)
     }
 
+    func testLoadProjectsDoesNotRewriteProjectsJSONWhenUnchanged() async throws {
+        let alphaDir = projectsRoot.appendingPathComponent("alpha", isDirectory: true)
+        let betaDir = projectsRoot.appendingPathComponent("beta", isDirectory: true)
+        try fm.createDirectory(at: alphaDir.appendingPathComponent(".git"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: betaDir.appendingPathComponent(".git"), withIntermediateDirectories: true)
+
+        let vault = VaultService()
+        await vault.initializeVaultIfNeeded()
+
+        // Seed projects.json including a missing/unmounted project whose transient isMissingOnDisk flag flips to true on load.
+        let unmountedPath = projectsRoot.appendingPathComponent("unmounted-repo").path
+        let initialSeed = [
+            ProjectProfile(id: "alpha", name: "alpha", path: alphaDir.path, enabledMCPServerIds: ["github"]),
+            ProjectProfile(id: "beta", name: "beta", path: betaDir.path),
+            ProjectProfile(id: "unmounted-repo", name: "unmounted-repo", path: unmountedPath, enabledSkillIds: ["ask"])
+        ]
+        await vault.saveProjects(initialSeed)
+
+        // First load stabilizes any canonicalization/sorting.
+        let firstLoad = await vault.loadProjects()
+        XCTAssertEqual(firstLoad.count, 3)
+        XCTAssertEqual(firstLoad.first(where: { $0.id == "unmounted-repo" })?.isMissingOnDisk, true)
+
+        let projectsFile = PathConstants.vaultProjectsFile
+        let fixedPast = Date(timeIntervalSince1970: 1_700_000_000)
+        try fm.setAttributes([.modificationDate: fixedPast], ofItemAtPath: projectsFile.path)
+        var beforeStat = Darwin.stat()
+        XCTAssertEqual(stat(projectsFile.path, &beforeStat), 0)
+
+        // Two consecutive read-only loads with unchanged disk state must perform ZERO writes to projects.json.
+        let secondLoad = await vault.loadProjects()
+        let thirdLoad = await vault.loadProjects()
+        XCTAssertEqual(secondLoad, firstLoad)
+        XCTAssertEqual(thirdLoad, firstLoad)
+
+        let mtimeAfterReads = try fm.attributesOfItem(atPath: projectsFile.path)[.modificationDate] as? Date
+        var afterStat = Darwin.stat()
+        XCTAssertEqual(stat(projectsFile.path, &afterStat), 0)
+        XCTAssertEqual(mtimeAfterReads, fixedPast, "loadProjects() must NOT rewrite projects.json when persisted fields are unchanged")
+        XCTAssertEqual(afterStat.st_ino, beforeStat.st_ino, "projects.json inode must remain unchanged across no-op loads")
+
+        // When a genuinely new project appears on disk, loadProjects() MUST persist it once, then stop writing again.
+        let gammaDir = projectsRoot.appendingPathComponent("gamma", isDirectory: true)
+        try fm.createDirectory(at: gammaDir.appendingPathComponent(".git"), withIntermediateDirectories: true)
+        let afterNewProject = await vault.loadProjects()
+        XCTAssertTrue(afterNewProject.contains { $0.name == "gamma" })
+        let mtimeAfterDiscovery = try fm.attributesOfItem(atPath: projectsFile.path)[.modificationDate] as? Date
+        XCTAssertNotEqual(mtimeAfterDiscovery, fixedPast, "Discovering a new project must persist updated projects.json")
+
+        try fm.setAttributes([.modificationDate: fixedPast], ofItemAtPath: projectsFile.path)
+        _ = await vault.loadProjects()
+        let mtimeAfterSettled = try fm.attributesOfItem(atPath: projectsFile.path)[.modificationDate] as? Date
+        XCTAssertEqual(mtimeAfterSettled, fixedPast, "Subsequent loadProjects() after discovery must again perform zero writes")
+    }
+
+    func testVaultFileWatcherSuppressesLockNoiseAndPreventsSelfTriggerLoop() async throws {
+        let projDir = projectsRoot.appendingPathComponent("steady-proj", isDirectory: true)
+        try fm.createDirectory(at: projDir.appendingPathComponent(".git"), withIntermediateDirectories: true)
+
+        let vault = VaultService()
+        await vault.initializeVaultIfNeeded()
+        await vault.saveServers([])
+        await vault.saveGlobalSelection(GlobalSelection())
+        let stabilized = await vault.loadProjects()
+        XCTAssertEqual(stabilized.count, 1)
+
+        final class EventCollector: @unchecked Sendable {
+            private let lock = NSLock()
+            private var items: [WatchedEvent] = []
+
+            func append(_ event: WatchedEvent) {
+                lock.lock()
+                items.append(event)
+                lock.unlock()
+            }
+
+            var snapshot: [WatchedEvent] {
+                lock.lock()
+                defer { lock.unlock() }
+                return items
+            }
+        }
+
+        let collector = EventCollector()
+        let watcher = VaultFileWatcher(
+            targets: VaultFileWatcher.defaultTargets(),
+            debounceInterval: 0.05
+        )
+        watcher.start { event in
+            collector.append(event)
+        }
+        defer { watcher.stop() }
+        XCTAssertTrue(watcher.isRunning)
+
+        // 1. Repeated loadProjects() + FileLock + .lock / .tmp / cache / logs / active_context churn must emit ZERO events.
+        for _ in 0..<3 {
+            _ = await vault.loadProjects()
+        }
+        let vaultDir = PathConstants.vaultDirectory
+        try "lock".write(to: vaultDir.appendingPathComponent(".projects.json.lock"), atomically: true, encoding: .utf8)
+        try "lock".write(to: vaultDir.appendingPathComponent("transient.lock"), atomically: true, encoding: .utf8)
+        try "tmp".write(to: vaultDir.appendingPathComponent(".agymg_tmp_noise"), atomically: true, encoding: .utf8)
+        try "tmp".write(to: vaultDir.appendingPathComponent("scratch.tmp"), atomically: true, encoding: .utf8)
+        try fm.createDirectory(at: vaultDir.appendingPathComponent("cache", isDirectory: true), withIntermediateDirectories: true)
+        try "{}".write(to: vaultDir.appendingPathComponent("cache/usage_index.json"), atomically: true, encoding: .utf8)
+        try fm.createDirectory(at: vaultDir.appendingPathComponent("logs", isDirectory: true), withIntermediateDirectories: true)
+        try "log line\n".write(to: vaultDir.appendingPathComponent("logs/agymg.log"), atomically: true, encoding: .utf8)
+        try #"{"projectPath":"/tmp","source":"cli","updatedAt":"2026-01-01T00:00:00Z"}"#.write(
+            to: PathConstants.activeContextFile,
+            atomically: true,
+            encoding: .utf8
+        )
+
+        try await Task.sleep(nanoseconds: 250_000_000)
+        XCTAssertTrue(
+            collector.snapshot.isEmpty,
+            "No-op loads, FileLock churn, cache/log/tmp/active_context writes must emit 0 watcher events, got: \(collector.snapshot)"
+        )
+
+        // 2. Verify FileLock places lock files inside <vault>/locks/ (isolated from watched config roots).
+        let lockURL = FileLock.lockFileURL(for: PathConstants.vaultProjectsFile)
+        XCTAssertEqual(
+            lockURL.deletingLastPathComponent().resolvingSymlinksInPath().path,
+            PathConstants.vaultLocksDirectory.resolvingSymlinksInPath().path
+        )
+
+        // 3. A genuine mutation to projects.json MUST emit a single debounced .vault event.
+        var mutated = stabilized
+        mutated[0].enabledMCPServerIds.insert("github")
+        await vault.saveProjects(mutated)
+
+        try await Task.sleep(nanoseconds: 250_000_000)
+        let eventsAfterRealWrite = collector.snapshot
+        XCTAssertEqual(eventsAfterRealWrite.count, 1, "A single real projects.json edit must emit exactly 1 debounced .vault event")
+        XCTAssertEqual(eventsAfterRealWrite.first?.kind, .vault)
+    }
+
     // MARK: - 11. StackPresetService
 
     func testStackPresetServiceResolvesDynamicallyAndPersistsCustomPresets() throws {

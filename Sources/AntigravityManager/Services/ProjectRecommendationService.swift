@@ -38,36 +38,8 @@ public struct ProjectStackInspection: Sendable {
 public struct ProjectRecommendationService: Sendable {
     public init() {}
 
-    public static func isNonProjectContainerRoot(_ rawPath: String) -> Bool {
-        let std = URL(fileURLWithPath: rawPath, isDirectory: true).standardizedFileURL.path
-        let homeStd = PathConstants.homeDirectory.standardizedFileURL.path
-        let effHomeStd = PathConstants.effectiveHomeDirectory.standardizedFileURL.path
-        let geminiStd = PathConstants.geminiDirectory.standardizedFileURL.path
-        let claudeStd = PathConstants.claudeDirectory.standardizedFileURL.path
-
-        let exactRoots: Set<String> = [
-            "/",
-            "/Users",
-            "/tmp",
-            "/private/tmp",
-            "/var",
-            "/private/var",
-            homeStd,
-            effHomeStd,
-            geminiStd,
-            claudeStd
-        ]
-        if exactRoots.contains(std) {
-            return true
-        }
-
-        let parentPath = URL(fileURLWithPath: std).deletingLastPathComponent().path
-        let leafName = URL(fileURLWithPath: std).lastPathComponent
-        if parentPath == "/Users" && !leafName.isEmpty {
-            return true
-        }
-
-        let homeContainers: Set<String> = [
+    private struct ContainerRootContext {
+        private static let homeContainers: Set<String> = [
             "Desktop",
             "Documents",
             "Downloads",
@@ -79,25 +51,114 @@ public struct ProjectRecommendationService: Sendable {
             "Applications",
             "AntigravityProfiles"
         ]
-        if (parentPath == homeStd || parentPath == effHomeStd) && homeContainers.contains(leafName) {
-            return true
+
+        let homeStd: String
+        let effHomeStd: String
+        let exactRoots: Set<String>
+        let tccProtectedPrefixes: [String]
+        let rootIsTCCProtected: Bool
+
+        init(rootStd: String? = nil) {
+            let homeStd = PathConstants.homeDirectory.standardizedFileURL.path
+            let effHomeStd = PathConstants.effectiveHomeDirectory.standardizedFileURL.path
+            let geminiStd = PathConstants.geminiDirectory.standardizedFileURL.path
+            let claudeStd = PathConstants.claudeDirectory.standardizedFileURL.path
+
+            self.homeStd = homeStd
+            self.effHomeStd = effHomeStd
+            self.exactRoots = [
+                "/",
+                "/Users",
+                "/tmp",
+                "/private/tmp",
+                "/var",
+                "/private/var",
+                homeStd,
+                effHomeStd,
+                geminiStd,
+                claudeStd
+            ]
+
+            let shouldCheckTCC = !PathConstants.isRunningUnderTests
+                && !PathConstants.hasEnvironmentOverride
+                && PathConstants.customProjectsDirectory == nil
+            if shouldCheckTCC {
+                self.tccProtectedPrefixes = [
+                    "\(homeStd)/Desktop",
+                    "\(homeStd)/Documents",
+                    "\(homeStd)/Downloads"
+                ]
+            } else {
+                self.tccProtectedPrefixes = []
+            }
+
+            if let rootStd {
+                self.rootIsTCCProtected = self.tccProtectedPrefixes.contains {
+                    rootStd == $0 || rootStd.hasPrefix("\($0)/")
+                }
+            } else {
+                self.rootIsTCCProtected = false
+            }
         }
-        let grandParentPath = URL(fileURLWithPath: parentPath).deletingLastPathComponent().path
-        if grandParentPath == "/Users" && homeContainers.contains(leafName) {
-            return true
+
+        func isNonProjectContainerRoot(standardizedPath rawStd: String) -> Bool {
+            let std = Self.trimTrailingSlash(rawStd)
+            if exactRoots.contains(std) {
+                return true
+            }
+
+            let (parentPath, leafName) = Self.splitParentAndLeaf(std)
+            if parentPath == "/Users" && !leafName.isEmpty {
+                return true
+            }
+            if (parentPath == homeStd || parentPath == effHomeStd) && Self.homeContainers.contains(leafName) {
+                return true
+            }
+            let (grandParentPath, _) = Self.splitParentAndLeaf(parentPath)
+            if grandParentPath == "/Users" && Self.homeContainers.contains(leafName) {
+                return true
+            }
+            return false
         }
-        return false
+
+        func isTCCProtected(standardizedPath std: String) -> Bool {
+            guard !tccProtectedPrefixes.isEmpty else { return false }
+            return tccProtectedPrefixes.contains { std == $0 || std.hasPrefix("\($0)/") }
+        }
+
+        private static func trimTrailingSlash(_ path: String) -> String {
+            var trimmed = path
+            while trimmed.count > 1 && trimmed.hasSuffix("/") {
+                trimmed.removeLast()
+            }
+            return trimmed
+        }
+
+        private static func splitParentAndLeaf(_ std: String) -> (parent: String, leaf: String) {
+            guard std != "/", let slashIdx = std.lastIndex(of: "/") else {
+                return ("/", "")
+            }
+            let leaf = String(std[std.index(after: slashIdx)...])
+            let parent = slashIdx == std.startIndex ? "/" : String(std[..<slashIdx])
+            return (parent, leaf)
+        }
+    }
+
+    public static func isNonProjectContainerRoot(_ rawPath: String) -> Bool {
+        let std = URL(fileURLWithPath: rawPath, isDirectory: true).standardizedFileURL.path
+        return ContainerRootContext().isNonProjectContainerRoot(standardizedPath: std)
     }
 
     public func inspectStack(at projectPath: String) -> ProjectStackInspection {
         let fm = FileManager.default
         let rootURL = URL(fileURLWithPath: projectPath, isDirectory: true)
+        let rootStd = rootURL.standardizedFileURL.path
+        let rootCtx = ContainerRootContext(rootStd: rootStd)
         var info = ProjectStackInspection()
-        guard !Self.isNonProjectContainerRoot(rootURL.path),
+        guard !rootCtx.isNonProjectContainerRoot(standardizedPath: rootStd),
               fm.fileExists(atPath: rootURL.path) else {
             return info
         }
-        let rootStd = rootURL.standardizedFileURL.path
 
         let topEntries = (try? fm.contentsOfDirectory(
             at: rootURL,
@@ -144,13 +205,17 @@ public struct ProjectRecommendationService: Sendable {
 
         // Collect 1-level and 2-level subdirectories (bounded, excluding heavy/hidden/TCC container dirs)
         let ignoredDirs: Set<String> = ["node_modules", ".git", ".build", ".next", "dist", "build", ".agents", ".claude", "DerivedData"]
+        let rootPrefix = rootStd == "/" ? "" : rootStd
         var firstLevelDirs: [URL] = []
         var secondLevelDirs: [URL] = []
-        for entry in topEntries where !ignoredDirs.contains(entry.lastPathComponent) && !entry.lastPathComponent.hasPrefix(".") {
-            if Self.isNonProjectContainerRoot(entry.path) {
+        for entry in topEntries {
+            let entryName = entry.lastPathComponent
+            guard !ignoredDirs.contains(entryName) && !entryName.hasPrefix(".") else { continue }
+            let entryStd = "\(rootPrefix)/\(entryName)"
+            if rootCtx.isNonProjectContainerRoot(standardizedPath: entryStd) {
                 continue
             }
-            if PathConstants.isTCCProtectedPath(entry.path) && !PathConstants.isTCCProtectedPath(rootStd) {
+            if !rootCtx.rootIsTCCProtected && rootCtx.isTCCProtected(standardizedPath: entryStd) {
                 continue
             }
             var isDir: ObjCBool = false
@@ -164,10 +229,13 @@ public struct ProjectRecommendationService: Sendable {
                             if subName.hasSuffix(".xcodeproj") {
                                 xcodeprojURLs.append(sub)
                             }
-                        } else if !ignoredDirs.contains(subName) && !subName.hasPrefix(".") && !Self.isNonProjectContainerRoot(sub.path) {
-                            var subIsDir: ObjCBool = false
-                            if fm.fileExists(atPath: sub.path, isDirectory: &subIsDir), subIsDir.boolValue {
-                                secondLevelDirs.append(sub)
+                        } else if !ignoredDirs.contains(subName) && !subName.hasPrefix(".") {
+                            let subStd = "\(entryStd)/\(subName)"
+                            if !rootCtx.isNonProjectContainerRoot(standardizedPath: subStd) {
+                                var subIsDir: ObjCBool = false
+                                if fm.fileExists(atPath: sub.path, isDirectory: &subIsDir), subIsDir.boolValue {
+                                    secondLevelDirs.append(sub)
+                                }
                             }
                         }
                     }

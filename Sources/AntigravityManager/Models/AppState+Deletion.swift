@@ -3,6 +3,7 @@ import Foundation
 extension AppState {
     // MARK: - Permanent Deletion
     public func deleteServer(id: String) async {
+        markLocalWrite()
         servers.removeAll { $0.id == id }
         globalServerIds.remove(id)
         for i in 0..<projects.count {
@@ -17,10 +18,12 @@ extension AppState {
             enabledPluginIds: globalPluginIds
         ))
         await vaultService.saveProjects(projects)
+        markLocalWrite()
         statusMessage = "Uninstalled MCP server \(id)"
     }
 
     public func deleteSkill(id: String) async {
+        markLocalWrite()
         skills.removeAll { $0.id == id }
         globalSkillIds.remove(id)
         for i in 0..<projects.count {
@@ -35,10 +38,12 @@ extension AppState {
             enabledPluginIds: globalPluginIds
         ))
         await vaultService.saveProjects(projects)
+        markLocalWrite()
         statusMessage = "Uninstalled skill \(id)"
     }
 
     public func deletePlugin(id: String) async {
+        markLocalWrite()
         let remainingPlugins = plugins.filter { $0.id != id }
         var remainingBundled = cachedBundledMCPEntries
         remainingBundled.removeValue(forKey: id)
@@ -57,16 +62,19 @@ extension AppState {
             enabledPluginIds: globalPluginIds
         ))
         await vaultService.saveProjects(projects)
+        markLocalWrite()
         statusMessage = "Uninstalled plugin \(id)"
     }
 
     public func removeProject(id: String) async {
+        markLocalWrite()
         projects.removeAll { $0.id == id }
         projectLocalSkills.removeValue(forKey: id)
         projectSafetyAudits.removeValue(forKey: id)
         projectRecommendations.removeValue(forKey: id)
         projectStackLabels.removeValue(forKey: id)
         await vaultService.saveProjects(projects)
+        markLocalWrite()
         if selectedProjectId == id {
             selectedProjectId = projects.first?.id
             if let first = projects.first {

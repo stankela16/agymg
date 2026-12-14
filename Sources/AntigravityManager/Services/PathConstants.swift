@@ -111,10 +111,30 @@ public enum PathConstants {
         }
     }
 
-    public static var isRunningUnderTests: Bool {
+    private static func nonEmptyEnvironmentValue(_ key: String) -> String? {
+        guard let raw = Darwin.getenv(key) else { return nil }
+        let value = String(cString: raw).trimmingCharacters(in: .whitespacesAndNewlines)
+        return value.isEmpty ? nil : value
+    }
+
+    private static let _isRunningUnderTests: Bool = {
         NSClassFromString("XCTestCase") != nil ||
-        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil ||
+        Darwin.getenv("XCTestConfigurationFilePath") != nil ||
         ProcessInfo.processInfo.arguments.contains(where: { $0.contains("xctest") || $0.contains("XCTest") })
+    }()
+
+    private static let _envGeminiDirectory: URL? = {
+        guard let envPath = nonEmptyEnvironmentValue("AGYMG_GEMINI_DIR") else { return nil }
+        return URL(fileURLWithPath: (envPath as NSString).expandingTildeInPath, isDirectory: true)
+    }()
+
+    private static let _envProjectsDirectory: URL? = {
+        guard let envPath = nonEmptyEnvironmentValue("AGYMG_PROJECTS_DIR") else { return nil }
+        return URL(fileURLWithPath: (envPath as NSString).expandingTildeInPath, isDirectory: true)
+    }()
+
+    public static var isRunningUnderTests: Bool {
+        _isRunningUnderTests
     }
 
     private static let cachedHomeDirectory: URL = {
@@ -146,14 +166,7 @@ public enum PathConstants {
     }
 
     public static var hasEnvironmentOverride: Bool {
-        let env = ProcessInfo.processInfo.environment
-        if let g = env["AGYMG_GEMINI_DIR"]?.trimmingCharacters(in: .whitespacesAndNewlines), !g.isEmpty {
-            return true
-        }
-        if let p = env["AGYMG_PROJECTS_DIR"]?.trimmingCharacters(in: .whitespacesAndNewlines), !p.isEmpty {
-            return true
-        }
-        return false
+        _envGeminiDirectory != nil || _envProjectsDirectory != nil
     }
 
     public static var geminiDirectory: URL {
@@ -163,9 +176,8 @@ public enum PathConstants {
         if isRunningUnderTests {
             return testFallbackGeminiDirectory
         }
-        if let envPath = ProcessInfo.processInfo.environment["AGYMG_GEMINI_DIR"]?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !envPath.isEmpty {
-            return URL(fileURLWithPath: (envPath as NSString).expandingTildeInPath, isDirectory: true)
+        if let envDir = _envGeminiDirectory {
+            return envDir
         }
         return homeDirectory.appendingPathComponent(".gemini", isDirectory: true)
     }
@@ -246,6 +258,10 @@ public enum PathConstants {
         vaultDirectory.appendingPathComponent("logs", isDirectory: true)
     }
 
+    public static var vaultLocksDirectory: URL {
+        vaultDirectory.appendingPathComponent("locks", isDirectory: true)
+    }
+
     public static var vaultLogFile: URL {
         vaultLogsDirectory.appendingPathComponent("agymg.log")
     }
@@ -259,9 +275,8 @@ public enum PathConstants {
         if isRunningUnderTests {
             return testFallbackProjectsDirectory
         }
-        if let envPath = ProcessInfo.processInfo.environment["AGYMG_PROJECTS_DIR"]?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !envPath.isEmpty {
-            return URL(fileURLWithPath: (envPath as NSString).expandingTildeInPath, isDirectory: true)
+        if let envDir = _envProjectsDirectory {
+            return envDir
         }
         return resolveDefaultProjectsDirectory(in: homeDirectory)
     }

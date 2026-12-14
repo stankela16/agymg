@@ -300,6 +300,7 @@ extension AppState {
 
     func performGlobalSync() async {
         guard !Task.isCancelled else { return }
+        markLocalWrite()
         let startTime = CFAbsoluteTimeGetCurrent()
         let curServers = self.servers
         let curGlobalS = self.globalServerIds
@@ -325,6 +326,7 @@ extension AppState {
             try await self.syncEngine.syncGlobalSkills(allSkills: curSkills, enabledSkillIds: curGlobalSk)
             guard !Task.isCancelled else { return }
             try await self.syncEngine.syncGlobalPlugins(allPlugins: curPlugins, enabledPluginIds: curGlobalP)
+            self.markLocalWrite()
 
             guard !Task.isCancelled else { return }
             let duration = CFAbsoluteTimeGetCurrent() - startTime
@@ -376,6 +378,7 @@ extension AppState {
     func performProjectSync(projectId: String) async {
         guard !Task.isCancelled else { return }
         guard let currentProject = self.projects.first(where: { $0.id == projectId }) else { return }
+        markLocalWrite()
         let startTime = CFAbsoluteTimeGetCurrent()
         let curProjects = self.projects
         let curServers = self.servers
@@ -393,6 +396,7 @@ extension AppState {
                 allPlugins: curPlugins,
                 globalEnabledPluginIds: curGlobalP
             )
+            self.markLocalWrite()
             guard !Task.isCancelled else { return }
             let duration = CFAbsoluteTimeGetCurrent() - startTime
             self.lastSyncDate = Date()
@@ -479,6 +483,7 @@ extension AppState {
                 ))
                 guard !Task.isCancelled else { return }
                 await self.vaultService.saveProjects(curProjects)
+                self.markLocalWrite()
                 guard !Task.isCancelled else { return }
                 let duration = CFAbsoluteTimeGetCurrent() - startTime
                 self.lastSyncDate = Date()
@@ -513,7 +518,10 @@ extension AppState {
     /// Picks up what was added in Claude Code or Antigravity and spreads it to the other one.
     func adoptExternalChanges() async {
         // A toggle made here a moment ago is not on disk yet and must not read as an external change.
-        guard !isSyncing, Date().timeIntervalSince(lastLocalChangeDate) > 3 else { return }
+        guard !isSyncing, !isLoadingData, !isAdoptingExternalChanges,
+              Date().timeIntervalSince(lastLocalChangeDate) > 3 else { return }
+        isAdoptingExternalChanges = true
+        defer { isAdoptingExternalChanges = false }
 
         let curProjects = projects
         for project in curProjects {
@@ -526,6 +534,7 @@ extension AppState {
         )
         guard !adopted.isEmpty else { return }
 
+        markLocalWrite()
         await loadData()
         if !adopted.serverIds.isEmpty || !adopted.skillIds.isEmpty || !adopted.pluginIds.isEmpty {
             await performGlobalSync()
@@ -533,6 +542,7 @@ extension AppState {
         for projectId in adopted.projectIds {
             await performProjectSync(projectId: projectId)
         }
+        markLocalWrite()
         logSyncEvent(
             status: .info,
             category: .system,
@@ -604,7 +614,7 @@ extension AppState {
                 updated.append(existing)
             }
         }
-        updated.sort { $0.name.lowercased() < $1.name.lowercased() }
+        updated.sort(by: ProjectProfile.persistedSortComparator)
 
         let projectsForScanning = updated
         let aService = self.projectAuditService
@@ -619,10 +629,19 @@ extension AppState {
             return (plugins, bundled, localSkills, audits)
         }.value
 
+        let refreshStartDate = Date()
         let (rescannedServers, newGlobalServerIds) = await vaultService.scanAndIngestServers(projects: updated)
 
         self.projects = updated
-        await vaultService.saveProjects(updated)
+        let persistedProjectsChanged = existingProjects.count != updated.count ||
+            zip(existingProjects, updated).contains { !$0.persistedEquals($1) }
+        if persistedProjectsChanged {
+            markLocalWrite()
+            await vaultService.saveProjects(updated)
+            markLocalWrite()
+        } else if await vaultService.lastDiskWriteDate >= refreshStartDate {
+            markLocalWrite()
+        }
 
         self.servers = rescannedServers
         if !newGlobalServerIds.isEmpty {

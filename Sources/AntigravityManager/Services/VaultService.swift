@@ -1,7 +1,7 @@
 import Foundation
 import Darwin
 
-public struct GlobalSelection: Codable, Sendable {
+public struct GlobalSelection: Codable, Sendable, Equatable {
     public var enabledMCPServerIds: Set<String>
     public var enabledSkillIds: Set<String>
     public var enabledPluginIds: Set<String>
@@ -65,12 +65,21 @@ public actor VaultService {
     public private(set) var lastLoadError: VaultLoadError? = nil
     public private(set) var lastWriteError: String? = nil
     public private(set) var corruptDomains: Set<String> = []
+    public private(set) var lastDiskWriteDate: Date = .distantPast
     private var preservedCorruptHashes: [String: String] = [:]
 
     public init() {}
 
     public func clearLastLoadError() {
         lastLoadError = nil
+    }
+
+    private func tightenPermissionsIfNeeded(atPath path: String, mode: mode_t) {
+        var st = Darwin.stat()
+        guard stat(path, &st) == 0 else { return }
+        if (st.st_mode & 0o777) != mode {
+            _ = Darwin.chmod(path, mode)
+        }
     }
 
     public func initializeVaultIfNeeded() {
@@ -82,11 +91,11 @@ public actor VaultService {
                 PersistentLogger.shared.error("Failed to create Vault directory: \(error.localizedDescription)", category: "vault")
             }
         }
-        _ = Darwin.chmod(vaultDir.path, 0o700)
+        tightenPermissionsIfNeeded(atPath: vaultDir.path, mode: 0o700)
 
         let vaultBackupsDir = PathConstants.vaultBackupsDirectory
         if fm.fileExists(atPath: vaultBackupsDir.path) {
-            _ = Darwin.chmod(vaultBackupsDir.path, 0o700)
+            tightenPermissionsIfNeeded(atPath: vaultBackupsDir.path, mode: 0o700)
         }
 
         let vaultPluginsDir = PathConstants.vaultPluginsDirectory
@@ -112,7 +121,7 @@ public actor VaultService {
         ] {
             let resolved = sensitiveFile.resolvingSymlinksInPath()
             if fm.fileExists(atPath: resolved.path) {
-                _ = Darwin.chmod(resolved.path, 0o600)
+                tightenPermissionsIfNeeded(atPath: resolved.path, mode: 0o600)
             }
         }
 
@@ -471,7 +480,9 @@ public actor VaultService {
     ) -> ExternalAdoption {
         var result = ExternalAdoption()
         var master = Dictionary(uniqueKeysWithValues: loadServers().map { ($0.id, $0) })
+        let initialMaster = master
         var selection = loadGlobalSelection()
+        let initialSelection = selection
         var updatedProjects = projects
 
         // Never overwrite a corrupt Vault automatically via background external adoption.
@@ -596,6 +607,7 @@ public actor VaultService {
                 try? fm.createDirectory(at: PathConstants.vaultSkillsDirectory, withIntermediateDirectories: true)
                 do {
                     try fm.moveItem(at: item, to: vaultURL)
+                    lastDiskWriteDate = Date()
                     selection.enabledSkillIds.insert(skillId)
                     result.skillIds.insert(skillId)
                 } catch {
@@ -622,6 +634,7 @@ public actor VaultService {
                 // Refresh Vault copy when Antigravity auto-updates a Marketplace plugin on disk.
                 if isMarketplace && shouldRefreshMarketplaceVaultCopy(liveURL: item, vaultURL: vaultURL) {
                     if refreshVaultPluginCopy(from: item, to: vaultURL) {
+                        lastDiskWriteDate = Date()
                         result.pluginIds.insert(pluginId)
                     }
                 }
@@ -653,6 +666,7 @@ public actor VaultService {
                 }
             }
             if adoptedToVault {
+                lastDiskWriteDate = Date()
                 if marketplaceStates[pluginId] != false {
                     selection.enabledPluginIds.insert(pluginId)
                 }
@@ -661,8 +675,12 @@ public actor VaultService {
         }
 
         guard !result.isEmpty else { return result }
-        saveServers(master.values.sorted { $0.id < $1.id })
-        saveGlobalSelection(selection)
+        if master != initialMaster {
+            saveServers(master.values.sorted { $0.id < $1.id })
+        }
+        if selection != initialSelection {
+            saveGlobalSelection(selection)
+        }
         if !result.projectIds.isEmpty {
             saveProjects(updatedProjects)
         }
@@ -826,7 +844,7 @@ public actor VaultService {
         if !fm.fileExists(atPath: vaultDir.path) {
             try fm.createDirectory(at: vaultDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         }
-        _ = Darwin.chmod(vaultDir.path, 0o700)
+        tightenPermissionsIfNeeded(atPath: vaultDir.path, mode: 0o700)
     }
 
     public func saveServers(_ servers: [MCPServerDefinition]) {
@@ -858,6 +876,7 @@ public actor VaultService {
         }
         corruptDomains.remove("servers")
         lastWriteError = nil
+        lastDiskWriteDate = Date()
     }
 
     // MARK: - Projects
@@ -932,8 +951,12 @@ public actor VaultService {
             }
         }
 
-        let result = Array(mergedByCanonicalPath.values).sorted { $0.name.lowercased() < $1.name.lowercased() }
-        saveProjects(result)
+        let result = Array(mergedByCanonicalPath.values).sorted(by: ProjectProfile.persistedSortComparator)
+        let persistedChanged = savedList.count != result.count ||
+            zip(savedList, result).contains { !$0.persistedEquals($1) }
+        if persistedChanged {
+            saveProjects(result)
+        }
         return result
     }
 
@@ -961,6 +984,7 @@ public actor VaultService {
         }
         corruptDomains.remove("projects")
         lastWriteError = nil
+        lastDiskWriteDate = Date()
     }
 
     // MARK: - Global Selection
@@ -1009,6 +1033,7 @@ public actor VaultService {
         }
         corruptDomains.remove("global_selection")
         lastWriteError = nil
+        lastDiskWriteDate = Date()
     }
 
     // MARK: - Deletions
@@ -1027,6 +1052,7 @@ public actor VaultService {
         if fm.fileExists(atPath: vaultSkillURL.path) {
             do {
                 try fm.removeItem(at: vaultSkillURL)
+                lastDiskWriteDate = Date()
             } catch {
                 PersistentLogger.shared.error("Failed to delete vault skill '\(id)': \(error.localizedDescription)", category: "vault")
             }
@@ -1039,6 +1065,7 @@ public actor VaultService {
         if fm.fileExists(atPath: vaultPluginURL.path) {
             do {
                 try fm.removeItem(at: vaultPluginURL)
+                lastDiskWriteDate = Date()
             } catch {
                 PersistentLogger.shared.error("Failed to delete vault plugin '\(id)': \(error.localizedDescription)", category: "vault")
             }
@@ -1117,7 +1144,7 @@ public actor VaultService {
             }
         }
 
-        return Array(mergedByCanonicalPath.values).sorted { $0.name.lowercased() < $1.name.lowercased() }
+        return Array(mergedByCanonicalPath.values).sorted(by: ProjectProfile.persistedSortComparator)
     }
 
     public func loadSavedProjectsUnconditional() -> [ProjectProfile] {
@@ -1183,7 +1210,7 @@ public actor VaultService {
             }
         }
 
-        return Array(mergedByCanonicalPath.values).sorted { $0.name.lowercased() < $1.name.lowercased() }
+        return Array(mergedByCanonicalPath.values).sorted(by: ProjectProfile.persistedSortComparator)
     }
 
     private func isArchivedOrExcludedProject(_ saved: ProjectProfile, rootPrefix: String? = nil) -> Bool {

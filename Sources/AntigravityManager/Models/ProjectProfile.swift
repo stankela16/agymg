@@ -64,14 +64,28 @@ public struct ProjectProfile: Codable, Identifiable, Sendable, Hashable {
         hasher.combine(isMissingOnDisk)
     }
 
+    /// Compares only the persisted fields serialized to `projects.json` (excluding transient `isMissingOnDisk`).
+    public func persistedEquals(_ other: ProjectProfile) -> Bool {
+        id == other.id &&
+        name == other.name &&
+        path == other.path &&
+        enabledMCPServerIds == other.enabledMCPServerIds &&
+        enabledSkillIds == other.enabledSkillIds &&
+        enabledPluginIds == other.enabledPluginIds &&
+        dismissedRecommendationKeys == other.dismissedRecommendationKeys
+    }
+
+    /// Deterministic sort comparator for `projects.json` persistence so equal-name projects never flip order across loads.
+    public static func persistedSortComparator(_ lhs: ProjectProfile, _ rhs: ProjectProfile) -> Bool {
+        let lhsName = lhs.name.lowercased()
+        let rhsName = rhs.name.lowercased()
+        if lhsName != rhsName { return lhsName < rhsName }
+        if lhs.path != rhs.path { return lhs.path < rhs.path }
+        return lhs.id < rhs.id
+    }
+
     public static func == (lhs: ProjectProfile, rhs: ProjectProfile) -> Bool {
-        lhs.id == rhs.id &&
-        lhs.name == rhs.name &&
-        lhs.path == rhs.path &&
-        lhs.enabledMCPServerIds == rhs.enabledMCPServerIds &&
-        lhs.enabledSkillIds == rhs.enabledSkillIds &&
-        lhs.enabledPluginIds == rhs.enabledPluginIds &&
-        lhs.dismissedRecommendationKeys == rhs.dismissedRecommendationKeys &&
+        lhs.persistedEquals(rhs) &&
         lhs.isMissingOnDisk == rhs.isMissingOnDisk
     }
 }

@@ -248,6 +248,8 @@ public final class AppState {
     @ObservationIgnored var popoverFeedbackTask: Task<Void, Never>?
     @ObservationIgnored private var loadingSkillPreviewIds: Set<String> = []
     @ObservationIgnored var lastLocalChangeDate = Date.distantPast
+    @ObservationIgnored var isLoadingData: Bool = false
+    @ObservationIgnored var isAdoptingExternalChanges: Bool = false
 
     // Cached plugin-bundled MCP index (zero disk I/O on @MainActor toggles & adoption checks)
     @ObservationIgnored var cachedBundledMCPEntries: [String: CachedPluginMCPEntry] = [:]
@@ -467,8 +469,13 @@ public final class AppState {
         }
     }
 
+    func markLocalWrite() {
+        lastLocalChangeDate = Date()
+    }
+
     func handleVaultWatcherEvent(_ event: WatchedEvent) async {
-        guard !isSyncing, Date().timeIntervalSince(lastLocalChangeDate) > 2.5 else { return }
+        guard !isSyncing, !isLoadingData, !isAdoptingExternalChanges,
+              Date().timeIntervalSince(lastLocalChangeDate) > 2.5 else { return }
         if event.kind == .vault {
             await loadData()
         } else {
@@ -480,7 +487,8 @@ public final class AppState {
         guard isAutoloadEnabled, !PathConstants.isRunningUnderTests, usageRefreshTask == nil else { return }
         usageRefreshTask = Task { [weak self] in
             while !Task.isCancelled {
-                await self?.refreshContextUsage()
+                guard let self else { return }
+                await self.refreshContextUsage()
                 try? await Task.sleep(nanoseconds: 300_000_000_000)
             }
         }
@@ -888,7 +896,10 @@ public final class AppState {
     // MARK: - Data Loading
 
     public func loadData() async {
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, !isLoadingData else { return }
+        isLoadingData = true
+        let loadStartDate = Date()
+        defer { isLoadingData = false }
         await Task.yield()
         guard !Task.isCancelled else { return }
 
@@ -968,6 +979,9 @@ public final class AppState {
         }
 
         await refreshVaultLoadWarning()
+        if await vaultService.lastDiskWriteDate >= loadStartDate {
+            markLocalWrite()
+        }
 
         self.logSyncEvent(
             status: .info,
@@ -1091,9 +1105,11 @@ public final class AppState {
         self.applyScannedPlugins(scannedPlugins, bundledEntries: bundledEntries)
         self.projectLocalSkills = scannedLocalSkills
         self.projectSafetyAudits = scannedAudits
+        markLocalWrite()
         await vaultService.saveProjects(mergedProjects)
 
         let (ingestedServers, newGlobalIds) = await vaultService.scanAndIngestServers(projects: mergedProjects)
+        markLocalWrite()
         self.servers = ingestedServers
         if !newGlobalIds.isEmpty {
             self.globalServerIds.formUnion(newGlobalIds)
@@ -1196,10 +1212,12 @@ public final class AppState {
 
     @discardableResult
     public func applyGuardrailFix(_ issue: GuardrailIssue) async -> GuardrailFixResult {
+        markLocalWrite()
         let diag = self.diagnosticsService
         let result = await Task.detached(priority: .userInitiated) {
             diag.applyGuardrailFix(issue)
         }.value
+        markLocalWrite()
 
         logSyncEvent(
             status: result.succeeded ? .success : .failure,
@@ -1218,11 +1236,13 @@ public final class AppState {
     public func applyAllSafeGuardrailFixes() async -> [GuardrailFixResult] {
         let fixable = guardrailIssues.filter { $0.fixKind != nil }
         guard !fixable.isEmpty else { return [] }
+        markLocalWrite()
         let diag = self.diagnosticsService
 
         let results = await Task.detached(priority: .userInitiated) {
             fixable.map { diag.applyGuardrailFix($0) }
         }.value
+        markLocalWrite()
 
         let succeededCount = results.filter(\.succeeded).count
         let summary = "Applied \(succeededCount)/\(results.count) safe guardrail fix\(results.count == 1 ? "" : "es")"
@@ -1308,9 +1328,11 @@ public final class AppState {
         )
 
         let svc = self.stackPresetService
+        markLocalWrite()
         try await Task.detached(priority: .userInitiated) {
             try svc.upsertCustomPreset(preset)
         }.value
+        markLocalWrite()
 
         await refreshPresets()
         logSyncEvent(
@@ -1326,9 +1348,11 @@ public final class AppState {
     public func deleteCustomStackPreset(id: String) async throws {
         guard !StackPresetService.builtInPresets.contains(where: { $0.id == id }) else { return }
         let svc = self.stackPresetService
+        markLocalWrite()
         try await Task.detached(priority: .userInitiated) {
             try svc.deleteCustomPreset(id: id)
         }.value
+        markLocalWrite()
         await refreshPresets()
         statusMessage = "Deleted custom preset '\(id)'"
     }
@@ -1358,7 +1382,9 @@ public final class AppState {
                 savedIds.append(server.id)
             }
             servers.sort { $0.name.lowercased() < $1.name.lowercased() }
+            markLocalWrite()
             await vaultService.saveServers(servers)
+            markLocalWrite()
 
             let serverMap = Dictionary(uniqueKeysWithValues: servers.map { ($0.id, $0) })
             if let targetProject, let projIdx = projects.firstIndex(where: { $0.id == targetProject.id }) {
@@ -1679,7 +1705,9 @@ public final class AppState {
         let curProjects = projects
         statusMessage = "Dismissed suggestion '\(rec.name)' for \(projects[index].name)"
         Task { [weak self] in
-            await self?.vaultService.saveProjects(curProjects)
+            guard let self else { return }
+            await self.vaultService.saveProjects(curProjects)
+            self.markLocalWrite()
         }
     }
 
@@ -1694,6 +1722,7 @@ public final class AppState {
         Task { [weak self] in
             guard let self else { return }
             await self.vaultService.saveProjects(curProjects)
+            self.markLocalWrite()
             await self.refreshRecommendations(for: projectId)
         }
     }
@@ -1809,10 +1838,12 @@ public final class AppState {
         }.value
 
         projects.append(newProject)
-        projects.sort { $0.name.lowercased() < $1.name.lowercased() }
+        projects.sort(by: ProjectProfile.persistedSortComparator)
         projectLocalSkills[newProject.id] = scannedLocalSkills
         projectSafetyAudits[newProject.id] = auditForProject
+        markLocalWrite()
         await vaultService.saveProjects(projects)
+        markLocalWrite()
 
         let allProjects = self.projects
         let (rescannedPlugins, bundledEntries) = await Task.detached(priority: .userInitiated) {
@@ -1959,7 +1990,9 @@ public final class AppState {
         }
 
         let skillFile = folderURL.appendingPathComponent("SKILL.md")
+        markLocalWrite()
         try markdown.write(to: skillFile, atomically: true, encoding: .utf8)
+        markLocalWrite()
 
         let newSkill = SkillDefinition(
             id: cleanId,
@@ -1993,11 +2026,13 @@ public final class AppState {
         customId: String? = nil,
         overwrite: Bool = false
     ) async throws -> SkillDefinition {
+        markLocalWrite()
         let imported = try skillImportService.importFromLocalFolder(
             sourceURL: folderURL,
             customId: customId,
             overwrite: overwrite
         )
+        markLocalWrite()
         finalizeImportedSkill(imported, sourceLabel: folderURL.lastPathComponent)
         return imported
     }
@@ -2008,11 +2043,13 @@ public final class AppState {
         customId: String? = nil,
         overwrite: Bool = false
     ) async throws -> SkillDefinition {
+        markLocalWrite()
         let imported = try await skillImportService.importFromGitHubURL(
             rawURL,
             customId: customId,
             overwrite: overwrite
         )
+        markLocalWrite()
         finalizeImportedSkill(imported, sourceLabel: rawURL)
         return imported
     }
@@ -2092,7 +2129,9 @@ public final class AppState {
             }
         }
 
+        markLocalWrite()
         await vaultService.saveServers(servers)
+        markLocalWrite()
         triggerSync(debounceNanoseconds: 0)
 
         logSyncEvent(

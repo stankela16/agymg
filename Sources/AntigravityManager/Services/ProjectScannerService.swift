@@ -166,7 +166,7 @@ public struct ProjectScannerService: Sendable {
             discovered[i].enabledSkillIds.formUnion(SyncEngine.readManifestSkillIds(at: projectURL))
         }
 
-        return discovered.sorted { $0.name.lowercased() < $1.name.lowercased() }
+        return discovered.sorted(by: ProjectProfile.persistedSortComparator)
     }
 
     private func canProbePathWithoutTCCPrompt(_ path: String, authorizedPrefix: String?) -> Bool {
