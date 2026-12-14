@@ -313,6 +313,7 @@ public struct MenuBarServerRow: View {
 
                 Button {
                     state.navigationSelection = .libraryMCPs
+                    PendingViewRequests.shared.requestEditServer(server)
                     WindowRouter.triggerOpen()
                 } label: {
                     Label("Edit", systemImage: "pencil")
@@ -406,6 +407,7 @@ public struct MenuBarServerRow: View {
 
         Button {
             state.navigationSelection = .libraryMCPs
+            PendingViewRequests.shared.requestEditServer(server)
             WindowRouter.triggerOpen()
         } label: {
             Label("Edit in Control Center", systemImage: "pencil")

@@ -145,7 +145,7 @@ public struct SyncLogsView: View {
                     .font(.caption2)
                     .foregroundStyle(color)
                 Text(title)
-                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                    .font(.system(size: 11, weight: .bold, design: .monospaced))
                     .foregroundStyle(DesignTokens.inkTertiary)
             }
 
@@ -277,7 +277,7 @@ public struct SyncLogsView: View {
                             .font(.system(size: 11, weight: .bold))
                             .foregroundStyle(entry.status.color)
                         Text(entry.status.title)
-                            .font(.system(size: 10, weight: .bold, design: .monospaced))
+                            .font(.system(size: 11, weight: .bold, design: .monospaced))
                             .foregroundStyle(entry.status.color)
                     }
                     .padding(.horizontal, 6)
@@ -295,7 +295,7 @@ public struct SyncLogsView: View {
                         Image(systemName: entry.category.icon)
                             .font(.caption2)
                         Text(entry.category.title)
-                            .font(.system(size: 10.5, weight: .medium))
+                            .font(.system(size: 11, weight: .medium))
                     }
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
@@ -320,7 +320,7 @@ public struct SyncLogsView: View {
                     // Duration
                     if let dur = entry.formattedDuration {
                         Text(dur)
-                            .font(.system(size: 10, weight: .medium, design: .monospaced))
+                            .font(.system(size: 11, weight: .medium, design: .monospaced))
                             .foregroundStyle(DesignTokens.inkTertiary)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
@@ -346,11 +346,11 @@ public struct SyncLogsView: View {
                 VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
                     HStack {
                         Text("Time: \(entry.fullTimestamp)")
-                            .font(.system(size: 10.5, design: .monospaced))
+                            .font(.system(size: 11, design: .monospaced))
                             .foregroundStyle(DesignTokens.inkTertiary)
                         if let dur = entry.formattedDuration {
                             Text("• Duration: \(dur)")
-                                .font(.system(size: 10.5, design: .monospaced))
+                                .font(.system(size: 11, design: .monospaced))
                                 .foregroundStyle(DesignTokens.inkTertiary)
                         }
                         Spacer()

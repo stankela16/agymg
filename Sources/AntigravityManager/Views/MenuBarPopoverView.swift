@@ -14,6 +14,7 @@ public struct MenuBarPopoverView: View {
     @State private var searchText: String = ""
     @State private var showActiveOnly: Bool = false
     @State private var showDormantPruneStrip: Bool = false
+    @State private var isRecommendationsExpanded: Bool = false
     @State private var expandedResourceKey: String? = nil
     @State private var isHoveredControlCenter: Bool = false
     @State private var isHoveredQuick: Bool = false
@@ -32,7 +33,8 @@ public struct MenuBarPopoverView: View {
         let projectStackLabels = state.selectedProject.map { state.projectStackLabels[$0.id] ?? [] } ?? []
         let dismissedRecCount = state.selectedProject.map { state.dismissedRecommendationCount(for: $0.id) } ?? 0
         let showsRecommendations = state.selectedProject != nil && (!projectRecs.isEmpty || dismissedRecCount > 0)
-        let showsDormantStrip = showDormantPruneStrip && contextSummary.totalDormantCount > 0
+        let hasScannedSessions = state.contextUsage.scannedSessionsCount > 0
+        let showsDormantStrip = showDormantPruneStrip && hasScannedSessions && contextSummary.totalDormantCount > 0
 
         VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
             // MARK: Zone 1 — Slim Workspace Bar & Ambient Pulse/Guardrails
@@ -50,7 +52,10 @@ public struct MenuBarPopoverView: View {
                     projectId: selectedProject.id,
                     recommendations: projectRecs,
                     stackLabels: projectStackLabels,
-                    initiallyExpanded: false
+                    initiallyExpanded: false,
+                    onExpandedChange: { expanded in
+                        isRecommendationsExpanded = expanded
+                    }
                 )
             }
 
@@ -102,6 +107,7 @@ public struct MenuBarPopoverView: View {
         .onChange(of: state.selectedProjectId) { _, _ in
             expandedResourceKey = nil
             showDormantPruneStrip = false
+            isRecommendationsExpanded = false
         }
         .onChange(of: state.plugins.count) { _, newCount in
             if newCount == 0 && selectedTab == .plugins {
@@ -235,7 +241,7 @@ public struct MenuBarPopoverView: View {
         let accent = healthAccentColor(for: summary)
         let bg = healthBackgroundColor(for: summary)
         let label = healthPillLabel(for: summary)
-        let hasDormant = summary.totalDormantCount > 0
+        let hasDormant = state.contextUsage.scannedSessionsCount > 0 && summary.totalDormantCount > 0
 
         return Button {
             if hasDormant {
@@ -312,7 +318,7 @@ public struct MenuBarPopoverView: View {
 
     private func healthTooltip(for summary: WorkspaceContextSummary) -> String {
         let base = "Context Health: \(summary.health.badgeLabel) · \(summary.antigravityToolCount)/\(summary.antigravityToolLimit) tools · ~\(summary.formattedAntigravityTokens) tok (Antigravity) / ~\(summary.formattedClaudeTokens) tok (Claude Code)"
-        if summary.totalDormantCount > 0 {
+        if state.contextUsage.scannedSessionsCount > 0 && summary.totalDormantCount > 0 {
             return "\(base)\n\(summary.totalDormantCount) dormant in 30d — click to prune"
         }
         return "\(base)\nClick to open Health & Diagnostics"
@@ -539,7 +545,7 @@ public struct MenuBarPopoverView: View {
                 }
             }
             .padding(.horizontal, DesignTokens.Spacing.xs)
-            .padding(.vertical, 6)
+            .padding(.vertical, DesignTokens.Spacing.xxs)
             .background(Color(nsColor: .textBackgroundColor).opacity(0.75))
             .clipShape(RoundedRectangle(cornerRadius: DesignTokens.CornerRadius.pillRadius, style: .continuous))
             .overlay(
@@ -651,22 +657,18 @@ public struct MenuBarPopoverView: View {
 
     @ViewBuilder
     private func resourceListSection(showsDormantStrip: Bool, showsRecommendations: Bool) -> some View {
-        let servers = filteredServers
-        let localSkills = filteredLocalSkills
-        let vaultSkills = filteredVaultSkills
-        let plugins = filteredPlugins
-
-        let visibleServers: [MCPServerDefinition] = (selectedTab == .all || selectedTab == .mcp) ? servers : []
-        let visibleLocalSkills: [SkillDefinition] = (selectedTab == .all || selectedTab == .skills) ? localSkills : []
-        let visibleVaultSkills: [SkillDefinition] = (selectedTab == .all || selectedTab == .skills) ? vaultSkills : []
-        let visiblePlugins: [PluginDefinition] = (selectedTab == .all || selectedTab == .plugins) ? plugins : []
+        let tab = selectedTab
+        let visibleServers: [MCPServerDefinition] = (tab == .all || tab == .mcp) ? filteredServers : []
+        let visibleLocalSkills: [SkillDefinition] = (tab == .all || tab == .skills) ? filteredLocalSkills : []
+        let visibleVaultSkills: [SkillDefinition] = (tab == .all || tab == .skills) ? filteredVaultSkills : []
+        let visiblePlugins: [PluginDefinition] = (tab == .all || tab == .plugins) ? filteredPlugins : []
 
         let skillCount = visibleLocalSkills.count + visibleVaultSkills.count
         let totalCount = visibleServers.count + skillCount + visiblePlugins.count
-        let sectionCount = (selectedTab == .all)
+        let sectionCount = (tab == .all)
             ? ((visibleServers.isEmpty ? 0 : 1) + (skillCount == 0 ? 0 : 1) + (visiblePlugins.isEmpty ? 0 : 1))
             : 0
-        let showSectionHeaders = selectedTab == .all && sectionCount > 1
+        let showSectionHeaders = tab == .all && sectionCount > 1
 
         let scrollHeight = computedListHeight(
             itemCount: totalCount,
@@ -817,7 +819,7 @@ public struct MenuBarPopoverView: View {
         var chromeHeight: CGFloat = 186
         chromeHeight += MenuBarPulseStrip.estimatedHeight(for: state)
         if showsDormantStrip { chromeHeight += 38 }
-        if showsRecommendations { chromeHeight += 38 }
+        if showsRecommendations { chromeHeight += isRecommendationsExpanded ? 168 : 38 }
         if state.popoverFeedback != nil { chromeHeight += 48 }
 
         let targetMaxPopoverHeight = DesignTokens.Dimensions.popoverMaxHeight
@@ -934,6 +936,7 @@ public struct MenuBarPopoverView: View {
             .help("Open Control Center window (⌘0)")
             .accessibilityLabel("Open Control Center")
 
+            let hotkeyLabel = GlobalHotkeyManager.shared.shortcut.displayString
             Button {
                 WindowRouter.shared.toggleQuickSwitcher()
             } label: {
@@ -941,7 +944,7 @@ public struct MenuBarPopoverView: View {
                     Text("Quick")
                         .font(DesignTokens.Typography.metaMedium)
                         .foregroundStyle(Color.primary)
-                    Text("⌃⌥A")
+                    Text(hotkeyLabel)
                         .font(DesignTokens.Typography.metaMonospaced)
                         .foregroundStyle(Color(nsColor: .tertiaryLabelColor))
                 }
@@ -955,7 +958,7 @@ public struct MenuBarPopoverView: View {
             .buttonStyle(.plain)
             .fixedSize()
             .onHover { isHoveredQuick = $0 }
-            .help("Toggle Quick-Switcher HUD (⌃⌥A)")
+            .help("Toggle Quick-Switcher HUD (\(hotkeyLabel))")
             .accessibilityLabel("Open Quick-Switcher")
 
             Spacer(minLength: DesignTokens.Spacing.xxs)
@@ -1030,45 +1033,70 @@ public struct MenuBarPopoverView: View {
 
     // MARK: - Pure Filtering & Sorting (Zero I/O)
 
-    private func matchesSearch(_ fields: String...) -> Bool {
-        let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return true }
-        return fields.contains { $0.localizedCaseInsensitiveContains(trimmed) }
+    private var trimmedSearchQuery: String {
+        guard !searchText.isEmpty else { return "" }
+        return searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func matchesQuery(_ query: String, _ fields: String...) -> Bool {
+        guard !query.isEmpty else { return true }
+        return fields.contains { $0.localizedCaseInsensitiveContains(query) }
     }
 
     private var filteredServers: [MCPServerDefinition] {
+        let sorted = sortedServers
+        let query = trimmedSearchQuery
+        if !showActiveOnly && query.isEmpty {
+            return sorted
+        }
         let projEnabled = state.selectedProject?.enabledMCPServerIds ?? []
         let globalEnabled = state.globalServerIds
-        return sortedServers.filter { server in
-            let isActive = projEnabled.contains(server.id) || globalEnabled.contains(server.id)
-            if showActiveOnly && !isActive { return false }
-            return matchesSearch(server.name, server.id, server.summary, server.category)
+        return sorted.filter { server in
+            if showActiveOnly && !(projEnabled.contains(server.id) || globalEnabled.contains(server.id)) {
+                return false
+            }
+            return matchesQuery(query, server.name, server.id, server.summary, server.category)
         }
     }
 
     private var filteredLocalSkills: [SkillDefinition] {
-        currentProjectLocalOnlySkills.filter { skill in
-            matchesSearch(skill.name, skill.id, skill.description, skill.category)
+        let locals = currentProjectLocalOnlySkills
+        let query = trimmedSearchQuery
+        guard !query.isEmpty else { return locals }
+        return locals.filter { skill in
+            matchesQuery(query, skill.name, skill.id, skill.description, skill.category)
         }
     }
 
     private var filteredVaultSkills: [SkillDefinition] {
+        let sorted = sortedSkills
+        let query = trimmedSearchQuery
+        if !showActiveOnly && query.isEmpty {
+            return sorted
+        }
         let projEnabled = state.selectedProject?.enabledSkillIds ?? []
         let globalEnabled = state.globalSkillIds
-        return sortedSkills.filter { skill in
-            let isActive = projEnabled.contains(skill.id) || globalEnabled.contains(skill.id)
-            if showActiveOnly && !isActive { return false }
-            return matchesSearch(skill.name, skill.id, skill.description, skill.category)
+        return sorted.filter { skill in
+            if showActiveOnly && !(projEnabled.contains(skill.id) || globalEnabled.contains(skill.id)) {
+                return false
+            }
+            return matchesQuery(query, skill.name, skill.id, skill.description, skill.category)
         }
     }
 
     private var filteredPlugins: [PluginDefinition] {
+        let sorted = sortedPlugins
+        let query = trimmedSearchQuery
+        if !showActiveOnly && query.isEmpty {
+            return sorted
+        }
         let projEnabled = state.selectedProject?.enabledPluginIds ?? []
         let globalEnabled = state.globalPluginIds
-        return sortedPlugins.filter { plugin in
-            let isActive = projEnabled.contains(plugin.id) || globalEnabled.contains(plugin.id)
-            if showActiveOnly && !isActive { return false }
-            return matchesSearch(plugin.name, plugin.id, plugin.description)
+        return sorted.filter { plugin in
+            if showActiveOnly && !(projEnabled.contains(plugin.id) || globalEnabled.contains(plugin.id)) {
+                return false
+            }
+            return matchesQuery(query, plugin.name, plugin.id, plugin.description)
         }
     }
 

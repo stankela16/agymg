@@ -299,7 +299,7 @@ public struct ControlCenterSidebar: View {
     // MARK: - Section 3: HEALTH
 
     private var healthSection: some View {
-        let isSelected = selection == .health || selection == .syncLogs
+        let isSelected = selection == .health
         let attention = healthAttentionCount
         return Section {
             HStack(spacing: DesignTokens.Spacing.xs) {

@@ -7,6 +7,7 @@ public struct MasterVaultView: View {
     @State private var vaultTab: Int = 0
     @State private var showingAddServer: Bool = false
     @State private var showingNewSkill: Bool = false
+    @State private var pendingSkillToEditAfterNewSheet: SkillDefinition? = nil
 
     public init(
         state: AppState,
@@ -45,9 +46,14 @@ public struct MasterVaultView: View {
         .sheet(isPresented: $showingAddServer) {
             EditMCPServerSheet(state: state)
         }
-        .sheet(isPresented: $showingNewSkill) {
-            NewSkillSheet(state: state) { created in
+        .sheet(isPresented: $showingNewSkill, onDismiss: {
+            if let created = pendingSkillToEditAfterNewSheet {
+                pendingSkillToEditAfterNewSheet = nil
                 editingSkill = created
+            }
+        }) {
+            NewSkillSheet(state: state) { created in
+                pendingSkillToEditAfterNewSheet = created
             }
         }
     }
@@ -61,7 +67,7 @@ public struct MasterVaultView: View {
                         .foregroundStyle(DesignTokens.ink)
 
                     Text("ACTIVE")
-                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                        .font(.system(size: 11, weight: .bold, design: .monospaced))
                         .foregroundStyle(DesignTokens.secondary)
                         .padding(.horizontal, DesignTokens.Spacing.xs)
                         .padding(.vertical, DesignTokens.Spacing.xxs)
@@ -77,7 +83,7 @@ public struct MasterVaultView: View {
                         .font(.system(size: 11))
                         .foregroundStyle(DesignTokens.inkSecondary)
                     Text("~/.gemini/manager-vault/")
-                        .font(.system(size: 10, design: .monospaced))
+                        .font(.system(size: 11, design: .monospaced))
                         .padding(.horizontal, 5)
                         .padding(.vertical, 1)
                         .background(DesignTokens.surfaceContainer)

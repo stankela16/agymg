@@ -191,7 +191,7 @@ public struct SettingsVaultTab: View {
                             .clipShape(Capsule())
 
                         Button {
-                            NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: harness.revealURL.path)
+                            NSWorkspace.shared.activateFileViewerSelecting([harness.revealURL])
                         } label: {
                             Image(systemName: "folder")
                                 .font(.system(size: 11, weight: .medium))
@@ -201,7 +201,7 @@ public struct SettingsVaultTab: View {
                         .help("Reveal \(harness.name) config in Finder")
                         .accessibilityLabel("Reveal \(harness.name) in Finder")
                     }
-                    .accessibilityElement(children: .combine)
+                    .accessibilityElement(children: .contain)
                 }
             } else {
                 HStack(spacing: DesignTokens.Spacing.xs) {
@@ -382,9 +382,11 @@ public struct SettingsVaultTab: View {
         _ = await state.createManualConfigBackup()
 
         let snapshotURL = snapshot.url
+        state.markLocalWrite()
         let restoredResult = await Task.detached(priority: .userInitiated) {
             Self.performSnapshotRestore(from: snapshotURL)
         }.value
+        state.markLocalWrite()
 
         if restoredResult.restoredCount > 0 {
             await state.loadData()

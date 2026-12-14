@@ -37,18 +37,18 @@ public struct SkillEditorHeaderView: View {
                     originBadge
 
                     Text(skill.category)
-                        .font(.caption2)
+                        .font(DesignTokens.Typography.meta)
                         .foregroundStyle(DesignTokens.inkSecondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
+                        .padding(.horizontal, DesignTokens.Spacing.xs)
+                        .padding(.vertical, DesignTokens.Spacing.xxs)
                         .background(DesignTokens.surfaceContainer)
                         .clipShape(Capsule())
 
                     if isReadOnly {
                         Text("Read-Only")
-                            .font(.caption2.bold())
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
+                            .font(DesignTokens.Typography.badge)
+                            .padding(.horizontal, DesignTokens.Spacing.xs)
+                            .padding(.vertical, DesignTokens.Spacing.xxs)
                             .background(DesignTokens.Colors.statusSyncingBg)
                             .foregroundStyle(DesignTokens.Colors.statusSyncing)
                             .clipShape(Capsule())
@@ -78,7 +78,7 @@ public struct SkillEditorHeaderView: View {
 
             Spacer()
 
-            if skill.origin == .builtin, let onForkToVault {
+            if isReadOnly, let onForkToVault {
                 Button {
                     onForkToVault()
                 } label: {
@@ -127,20 +127,23 @@ public struct SkillEditorHeaderView: View {
     private var originBadge: some View {
         let (title, color) = originMetadata
         return Text(title)
-            .font(.caption2.bold())
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
+            .font(DesignTokens.Typography.badge)
+            .padding(.horizontal, DesignTokens.Spacing.xs)
+            .padding(.vertical, DesignTokens.Spacing.xxs)
             .background(color.opacity(0.15))
             .foregroundStyle(color)
             .clipShape(Capsule())
     }
 
     private var originMetadata: (String, Color) {
+        if !isReadOnly && skill.origin == .builtin {
+            return ("Master Vault", DesignTokens.Colors.accentViolet)
+        }
         switch skill.origin {
-        case .projectLocal: ("Local Project", DesignTokens.secondary)
-        case .vault: ("Master Vault", DesignTokens.Colors.accentViolet)
-        case .global: ("Global Core", DesignTokens.Colors.statusSuccess)
-        case .builtin: ("Built-in", DesignTokens.tierOrange)
+        case .projectLocal: return ("Local Project", DesignTokens.secondary)
+        case .vault: return ("Master Vault", DesignTokens.Colors.accentViolet)
+        case .global: return ("Global Core", DesignTokens.Colors.statusSuccess)
+        case .builtin: return ("Built-in", DesignTokens.tierOrange)
         }
     }
 }

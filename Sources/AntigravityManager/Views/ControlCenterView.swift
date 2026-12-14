@@ -7,6 +7,7 @@ public struct ControlCenterView: View {
     @State private var editingSkill: SkillDefinition? = nil
     @State private var editingServer: MCPServerDefinition? = nil
     @State private var isNewSkillPresented: Bool = false
+    @State private var pendingSkillToEditAfterNewSheet: SkillDefinition? = nil
     @State private var inspectedResource: InspectedLibraryResource? = nil
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @State private var isInspectorPresented: Bool = false
@@ -15,16 +16,35 @@ public struct ControlCenterView: View {
         self.state = state
     }
 
-    private var effectiveSelection: NavigationSection {
-        if state.navigationSelection == .masterVault {
+    /// Normalizes legacy v1 `NavigationSection` cases onto their active v2 sidebar tags so the
+    /// sidebar highlight, foreground contrast, and detail view stay strictly synchronized.
+    public static func normalizedSelection(
+        for section: NavigationSection,
+        state: AppState
+    ) -> NavigationSection {
+        switch section {
+        case .masterVault:
             if state.activeWorkspaceSource != nil,
                let activeId = state.selectedProjectId,
                state.projects.contains(where: { $0.id == activeId }) {
                 return .project(activeId)
             }
             return .libraryMCPs
+        case .globalCore:
+            return .libraryMCPs
+        case .systemBuiltins:
+            return .librarySkills
+        case .plugins:
+            return .libraryPlugins
+        case .syncLogs:
+            return .health
+        default:
+            return section
         }
-        return state.navigationSelection
+    }
+
+    private var effectiveSelection: NavigationSection {
+        Self.normalizedSelection(for: state.navigationSelection, state: state)
     }
 
     public var body: some View {
@@ -67,9 +87,14 @@ public struct ControlCenterView: View {
         .sheet(item: $editingServer) { server in
             EditMCPServerSheet(state: state, server: server.id.isEmpty ? nil : server)
         }
-        .sheet(isPresented: $isNewSkillPresented) {
-            NewSkillSheet(state: state) { created in
+        .sheet(isPresented: $isNewSkillPresented, onDismiss: {
+            if let created = pendingSkillToEditAfterNewSheet {
+                pendingSkillToEditAfterNewSheet = nil
                 editingSkill = created
+            }
+        }) {
+            NewSkillSheet(state: state) { created in
+                pendingSkillToEditAfterNewSheet = created
             }
         }
         .sheet(isPresented: Bindable(WindowRouter.shared).isOmniImportPresented) {
@@ -84,9 +109,16 @@ public struct ControlCenterView: View {
         .onAppear {
             normalizeLegacyLandingSelection()
             consumeRequestedSkillToEdit()
+            consumePendingServerToEdit()
         }
         .onChange(of: state.requestedSkillToEdit) { _, _ in
             consumeRequestedSkillToEdit()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .agymgRequestEditServer)) { notification in
+            if let server = PendingViewRequests.shared.consumeServerToEdit()
+                ?? (notification.object as? MCPServerDefinition) {
+                editingServer = server
+            }
         }
         .onChange(of: WindowRouter.shared.toggleInspectorToken) { _, _ in
             withAnimation(DesignTokens.snappySpring) {
@@ -148,14 +180,9 @@ public struct ControlCenterView: View {
     // MARK: - Routing & Lifecycle Helpers
 
     private func normalizeLegacyLandingSelection() {
-        if state.navigationSelection == .masterVault {
-            if state.activeWorkspaceSource != nil,
-               let activeId = state.selectedProjectId,
-               state.projects.contains(where: { $0.id == activeId }) {
-                state.navigationSelection = .project(activeId)
-            } else {
-                state.navigationSelection = .libraryMCPs
-            }
+        let normalized = Self.normalizedSelection(for: state.navigationSelection, state: state)
+        if state.navigationSelection != normalized {
+            state.navigationSelection = normalized
         }
     }
 
@@ -163,6 +190,12 @@ public struct ControlCenterView: View {
         if let requested = state.requestedSkillToEdit {
             editingSkill = requested
             state.requestedSkillToEdit = nil
+        }
+    }
+
+    private func consumePendingServerToEdit() {
+        if let requested = PendingViewRequests.shared.consumeServerToEdit() {
+            editingServer = requested
         }
     }
 

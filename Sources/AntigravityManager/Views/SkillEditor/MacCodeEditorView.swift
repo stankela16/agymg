@@ -50,15 +50,7 @@ public struct MacCodeEditorView: NSViewRepresentable {
         scrollView.rulersVisible = true
         scrollView.contentView.postsBoundsChangedNotifications = true
 
-        NotificationCenter.default.addObserver(
-            forName: NSView.boundsDidChangeNotification,
-            object: scrollView.contentView,
-            queue: .main
-        ) { [weak ruler] _ in
-            MainActor.assumeIsolated {
-                ruler?.needsDisplay = true
-            }
-        }
+        context.coordinator.installBoundsObserver(for: scrollView.contentView, ruler: ruler)
 
         textView.string = text
         if let ts = textView.textStorage, ts.length > 0 {
@@ -71,6 +63,7 @@ public struct MacCodeEditorView: NSViewRepresentable {
     }
 
     public func updateNSView(_ scrollView: NSScrollView, context: Context) {
+        context.coordinator.parent = self
         guard let textView = scrollView.documentView as? NSTextView else { return }
         if textView.string != text && !context.coordinator.isUpdating {
             textView.string = text
@@ -83,12 +76,53 @@ public struct MacCodeEditorView: NSViewRepresentable {
         textView.isEditable = !isReadOnly
     }
 
+    public static func dismantleNSView(_ nsView: NSScrollView, coordinator: Coordinator) {
+        coordinator.cleanupBoundsObserver()
+        if let textView = nsView.documentView as? NSTextView {
+            textView.delegate = nil
+        }
+    }
+
     public class Coordinator: NSObject, NSTextViewDelegate {
         var parent: MacCodeEditorView
         var isUpdating: Bool = false
+        private nonisolated(unsafe) var boundsObserver: NSObjectProtocol?
+
+        internal var hasActiveBoundsObserver: Bool {
+            boundsObserver != nil
+        }
 
         init(_ parent: MacCodeEditorView) {
             self.parent = parent
+        }
+
+        deinit {
+            if let observer = boundsObserver {
+                NotificationCenter.default.removeObserver(observer)
+                boundsObserver = nil
+            }
+        }
+
+        @MainActor
+        func installBoundsObserver(for contentView: NSClipView, ruler: LineNumberRulerView) {
+            cleanupBoundsObserver()
+            boundsObserver = NotificationCenter.default.addObserver(
+                forName: NSView.boundsDidChangeNotification,
+                object: contentView,
+                queue: .main
+            ) { [weak ruler] _ in
+                MainActor.assumeIsolated {
+                    ruler?.needsDisplay = true
+                }
+            }
+        }
+
+        @MainActor
+        func cleanupBoundsObserver() {
+            if let observer = boundsObserver {
+                NotificationCenter.default.removeObserver(observer)
+                boundsObserver = nil
+            }
         }
 
         public func textDidChange(_ notification: Notification) {
@@ -108,7 +142,7 @@ public final class LineNumberRulerView: NSRulerView {
 
     public init(textView: NSTextView) {
         self.textView = textView
-        super.init(scrollView: textView.enclosingScrollView!, orientation: .verticalRuler)
+        super.init(scrollView: textView.enclosingScrollView, orientation: .verticalRuler)
         self.clientView = textView
         self.ruleThickness = 42
     }
@@ -172,7 +206,7 @@ public final class LineNumberRulerView: NSRulerView {
 
     private func drawLineNumber(_ string: String, at y: CGFloat) {
         let attrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedSystemFont(ofSize: 10, weight: .regular),
+            .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular),
             .foregroundColor: NSColor.secondaryLabelColor
         ]
         let attrString = NSAttributedString(string: string, attributes: attrs)

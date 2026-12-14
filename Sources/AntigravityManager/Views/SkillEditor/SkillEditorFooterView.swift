@@ -29,7 +29,7 @@ public struct SkillEditorFooterView: View {
 
     public var body: some View {
         HStack(spacing: DesignTokens.Spacing.md) {
-            let lineCount = content.components(separatedBy: .newlines).count
+            let lineCount = SkillEditorState.countLines(in: content)
             let charCount = content.count
             Text("\(lineCount) lines · \(charCount) chars")
                 .font(.caption)

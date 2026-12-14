@@ -135,11 +135,12 @@ public struct ProjectServersTab: View {
         projectName: String
     ) -> some View {
         let health = state.mcpHealthByServerId[server.id]
+        let hasScanned = state.contextUsage.scannedSessionsCount > 0
         let stats = state.contextUsage.mcpStats(for: server.id)
         let callsHere = stats.calls(inProject: projectId)
         let footprint = state.contextUsage.mcpFootprint(for: server.id)
         let isActive = isGlobal || isProjectEnabled
-        let isDormant = isActive && callsHere == 0
+        let isDormant = hasScanned && isActive && callsHere == 0
 
         let status: SemanticStatus = {
             if health?.state == .error { return .error }
@@ -194,7 +195,7 @@ public struct ProjectServersTab: View {
             subtitle: server.displayEndpoint,
             transportBadge: transportShort,
             scope: scope,
-            calls30d: callsHere,
+            calls30d: hasScanned ? callsHere : nil,
             isDormant: isDormant,
             footprintTokens: footprint.claudeStartupTokens > 0 ? footprint.claudeStartupTokens : nil,
             warning: HighDensityRowWarning.from(health),

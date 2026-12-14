@@ -34,8 +34,8 @@ public struct SkillEditorFileTabBar: View {
                             Text(isMain ? "SKILL.md" : file.lastPathComponent)
                                 .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
                         }
-                        .padding(.horizontal, DesignTokens.Spacing.sm + 2)
-                        .padding(.vertical, DesignTokens.Spacing.xs + 1)
+                        .padding(.horizontal, DesignTokens.Spacing.sm)
+                        .padding(.vertical, DesignTokens.Spacing.xs)
                         .background(isSelected ? DesignTokens.brandTint : DesignTokens.surfaceContainer)
                         .foregroundStyle(isSelected ? DesignTokens.secondary : DesignTokens.ink)
                         .clipShape(RoundedRectangle(cornerRadius: DesignTokens.CornerRadius.sm))

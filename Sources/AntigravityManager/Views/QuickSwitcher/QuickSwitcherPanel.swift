@@ -45,6 +45,7 @@ public final class QuickSwitcherController: NSObject, NSWindowDelegate {
         session.reset(for: state)
 
         if PathConstants.isRunningUnderTests {
+            session.isPresented = true
             isVisible = true
             return
         }
@@ -56,10 +57,13 @@ public final class QuickSwitcherController: NSObject, NSWindowDelegate {
         isVisible = true
         targetPanel.orderFrontRegardless()
         targetPanel.makeKey()
+        session.isPresented = true
+        session.requestFocus()
     }
 
     public func hide() {
         removeKeyMonitor()
+        session.isPresented = false
         panel?.orderOut(nil)
         isVisible = false
     }
@@ -217,9 +221,9 @@ public final class QuickSwitcherController: NSObject, NSWindowDelegate {
             return true
 
         case 49: // Space
-            // Toggle immediately when browsing the list (empty query or after arrow navigation);
-            // otherwise let Space enter whitespace for multi-word search queries.
-            if session.query.isEmpty || session.hasNavigatedList {
+            // Only toggle via Space when the search query is completely empty;
+            // never swallow whitespace while the user is typing/refining a search query.
+            if session.shouldSpaceToggle {
                 let items = session.filteredItems(for: state)
                 session.activateSelected(state: state, items: items)
                 return true

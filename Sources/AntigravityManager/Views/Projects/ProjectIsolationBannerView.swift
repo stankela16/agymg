@@ -25,7 +25,7 @@ public struct ProjectIsolationBannerView: View {
                         .foregroundStyle(DesignTokens.ink)
 
                     Text("ISOLATED")
-                        .font(.system(size: 9, weight: .bold, design: .monospaced))
+                        .font(.system(size: 11, weight: .bold, design: .monospaced))
                         .foregroundStyle(DesignTokens.secondary)
                         .padding(.horizontal, DesignTokens.Spacing.xs)
                         .padding(.vertical, DesignTokens.Spacing.xxs)

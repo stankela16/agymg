@@ -205,7 +205,11 @@ public struct MasterVaultInspectorView: View {
         let isGlobal = state.globalPluginIds.contains(plugin.id)
         let scopedProjects = state.projects.filter { $0.enabledPluginIds.contains(plugin.id) }
         let bundledMCPs = state.contextUsage.bundledMCPIds(forPlugin: plugin.id)
-        let stats = state.contextUsage.pluginStats(for: plugin.id)
+        let calls30d = PluginUsageHelper.calls30d(
+            for: plugin.id,
+            projectId: nil,
+            in: state.contextUsage
+        )
 
         return VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
             HStack(spacing: DesignTokens.Spacing.xs) {
@@ -232,7 +236,7 @@ public struct MasterVaultInspectorView: View {
             }
             keyValueRow("Contents", value: [plugin.hasMCP ? "MCP" : nil, plugin.hasSkills ? "Skills" : nil].compactMap { $0 }.joined(separator: " + "))
             keyValueRow("Scope", value: isGlobal ? "Global Core" : (scopedProjects.isEmpty ? "Vault Only" : "\(scopedProjects.count) projects"))
-            keyValueRow("30d Calls", value: "\(stats.totalCalls30d)x", monospaced: true)
+            keyValueRow("30d Calls", value: "\(calls30d)x", monospaced: true)
             if !bundledMCPs.isEmpty {
                 keyValueRow("Bundled MCPs", value: bundledMCPs.joined(separator: ", "), monospaced: true)
             }

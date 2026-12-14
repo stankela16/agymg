@@ -14,19 +14,23 @@ public struct ProjectContextAuditStrip: View {
         self.project = project
     }
 
-    private struct DormantItem: Identifiable {
-        let id: String
-        let resourceId: String
-        let name: String
-        let kind: ManagedResourceKind
-        let isGlobal: Bool
-        let totalCalls: Int
-        let usedProjectCount: Int
-        let tokens: Int
+    public struct DormantItem: Identifiable, Equatable, Sendable {
+        public let id: String
+        public let resourceId: String
+        public let name: String
+        public let kind: ManagedResourceKind
+        public let isGlobal: Bool
+        public let totalCalls: Int
+        public let usedProjectCount: Int
+        public let tokens: Int
     }
 
     private var summary: WorkspaceContextSummary {
         state.contextSummary(for: project)
+    }
+
+    private var hasScannedSessions: Bool {
+        state.contextUsage.scannedSessionsCount > 0
     }
 
     private var healthColor: Color {
@@ -45,7 +49,10 @@ public struct ProjectContextAuditStrip: View {
         }
     }
 
-    private var dormantItems: [DormantItem] {
+    public static func buildDormantItems(state: AppState, project: ProjectProfile) -> [DormantItem] {
+        guard state.contextUsage.scannedSessionsCount > 0 else { return [] }
+        let summary = state.contextSummary(for: project)
+        let validProjectIds = Set(state.projects.map(\.id))
         var items: [DormantItem] = []
 
         for mcpId in summary.dormantGlobalMCPIds + summary.dormantProjectMCPIds {
@@ -53,6 +60,7 @@ public struct ProjectContextAuditStrip: View {
             let name = state.servers.first(where: { $0.id == mcpId })?.name ?? mcpId
             let stats = state.contextUsage.mcpStats(for: mcpId)
             let fp = state.contextUsage.mcpFootprint(for: mcpId)
+            let validUsedCount = stats.usedProjectIds.filter { validProjectIds.contains($0) }.count
             items.append(DormantItem(
                 id: "mcp:\(mcpId)",
                 resourceId: mcpId,
@@ -60,7 +68,7 @@ public struct ProjectContextAuditStrip: View {
                 kind: .mcp,
                 isGlobal: isGlobal,
                 totalCalls: stats.totalCalls30d,
-                usedProjectCount: stats.usedProjectIds.count,
+                usedProjectCount: validUsedCount,
                 tokens: fp.claudeStartupTokens
             ))
         }
@@ -70,6 +78,7 @@ public struct ProjectContextAuditStrip: View {
             let name = state.skills.first(where: { $0.id == skillId })?.name ?? skillId
             let stats = state.contextUsage.skillStats(for: skillId)
             let fp = state.contextUsage.skillFootprint(for: skillId)
+            let validUsedCount = stats.usedProjectIds.filter { validProjectIds.contains($0) }.count
             items.append(DormantItem(
                 id: "skill:\(skillId)",
                 resourceId: skillId,
@@ -77,8 +86,30 @@ public struct ProjectContextAuditStrip: View {
                 kind: .skill,
                 isGlobal: isGlobal,
                 totalCalls: stats.totalCalls30d,
-                usedProjectCount: stats.usedProjectIds.count,
+                usedProjectCount: validUsedCount,
                 tokens: fp.antigravityStartupTokens
+            ))
+        }
+
+        for pluginId in summary.dormantGlobalPluginIds + summary.dormantProjectPluginIds {
+            let isGlobal = state.globalPluginIds.contains(pluginId)
+            let name = state.plugins.first(where: { $0.id == pluginId })?.name ?? pluginId
+            let totalCalls = PluginUsageHelper.calls30d(for: pluginId, projectId: nil, in: state.contextUsage)
+            let validUsedCount = PluginUsageHelper.usedProjectIds(
+                for: pluginId,
+                in: state.contextUsage,
+                validProjectIds: validProjectIds
+            ).count
+            let fp = state.contextUsage.pluginFootprint(for: pluginId)
+            items.append(DormantItem(
+                id: "plugin:\(pluginId)",
+                resourceId: pluginId,
+                name: name,
+                kind: .plugin,
+                isGlobal: isGlobal,
+                totalCalls: totalCalls,
+                usedProjectCount: validUsedCount,
+                tokens: fp.claudeStartupTokens
             ))
         }
 
@@ -86,6 +117,10 @@ public struct ProjectContextAuditStrip: View {
             if lhs.tokens != rhs.tokens { return lhs.tokens > rhs.tokens }
             return lhs.name < rhs.name
         }
+    }
+
+    private var dormantItems: [DormantItem] {
+        Self.buildDormantItems(state: state, project: project)
     }
 
     public var body: some View {
@@ -136,7 +171,7 @@ public struct ProjectContextAuditStrip: View {
                 .foregroundStyle(toolColor)
                 .help("Active Antigravity MCP tool count against the \(s.antigravityToolLimit)-tool ceiling")
 
-            if s.totalDormantCount > 0 {
+            if hasScannedSessions && s.totalDormantCount > 0 {
                 Text("·")
                     .foregroundStyle(DesignTokens.inkTertiary)
 
@@ -148,7 +183,7 @@ public struct ProjectContextAuditStrip: View {
 
             Spacer(minLength: DesignTokens.Spacing.xs)
 
-            if s.dormantProjectTotalCount > 0 {
+            if hasScannedSessions && s.dormantProjectTotalCount > 0 {
                 Button("Prune") {
                     state.disableDormantProjectResources(projectId: project.id)
                 }
@@ -219,7 +254,7 @@ public struct ProjectContextAuditStrip: View {
                 VStack(spacing: 2) {
                     ForEach(items.prefix(5)) { item in
                         HStack(spacing: DesignTokens.Spacing.xs) {
-                            Image(systemName: item.kind == .mcp ? "server.rack" : "sparkles")
+                            Image(systemName: iconName(for: item.kind))
                                 .font(.system(size: 11))
                                 .foregroundStyle(Color.secondary)
                                 .frame(width: 14)
@@ -287,5 +322,13 @@ public struct ProjectContextAuditStrip: View {
         }
         .padding(.horizontal, DesignTokens.Spacing.sm)
         .padding(.vertical, DesignTokens.Spacing.xs)
+    }
+
+    private func iconName(for kind: ManagedResourceKind) -> String {
+        switch kind {
+        case .mcp: return "server.rack"
+        case .skill: return "sparkles"
+        case .plugin: return "puzzlepiece.extension"
+        }
     }
 }

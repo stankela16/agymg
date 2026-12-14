@@ -31,8 +31,8 @@ public struct SearchBarView: View {
                 .help("Clear search query")
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
+        .padding(.horizontal, DesignTokens.Spacing.sm)
+        .padding(.vertical, DesignTokens.Spacing.xxs)
         .background(DesignTokens.surfaceContainerLowest)
         .clipShape(Capsule())
         .overlay(

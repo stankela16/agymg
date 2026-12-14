@@ -8,6 +8,7 @@ public struct MenuBarRecommendationsSection: View {
     let projectId: String
     let recommendations: [ResourceRecommendation]
     let stackLabels: [String]
+    let onExpandedChange: ((Bool) -> Void)?
     @State private var isExpanded: Bool
     @State private var inspectedKey: String? = nil
 
@@ -16,12 +17,14 @@ public struct MenuBarRecommendationsSection: View {
         projectId: String,
         recommendations: [ResourceRecommendation],
         stackLabels: [String] = [],
-        initiallyExpanded: Bool = true
+        initiallyExpanded: Bool = true,
+        onExpandedChange: ((Bool) -> Void)? = nil
     ) {
         self.state = state
         self.projectId = projectId
         self.recommendations = recommendations
         self.stackLabels = stackLabels
+        self.onExpandedChange = onExpandedChange
         self._isExpanded = State(initialValue: initiallyExpanded)
     }
 
@@ -50,6 +53,15 @@ public struct MenuBarRecommendationsSection: View {
         }
         .onChange(of: projectId) { _, _ in
             inspectedKey = nil
+        }
+        .onChange(of: isExpanded) { _, expanded in
+            onExpandedChange?(expanded && !recommendations.isEmpty)
+        }
+        .onChange(of: recommendations.isEmpty) { _, empty in
+            if empty && isExpanded {
+                isExpanded = false
+                onExpandedChange?(false)
+            }
         }
     }
 

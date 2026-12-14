@@ -47,3 +47,61 @@ public enum DeletionTarget: Identifiable, Sendable {
         }
     }
 }
+
+public extension Notification.Name {
+    static let agymgRequestEditServer = Notification.Name("agymg.requestEditServer")
+}
+
+/// View-layer handoff for requests initiated from the Menu Bar popover before Control Center
+/// has mounted (e.g. opening `EditMCPServerSheet` for a specific MCP server).
+@MainActor
+public final class PendingViewRequests {
+    public static let shared = PendingViewRequests()
+
+    private var pendingServerToEdit: MCPServerDefinition?
+
+    private init() {}
+
+    public func requestEditServer(_ server: MCPServerDefinition) {
+        pendingServerToEdit = server
+        NotificationCenter.default.post(name: .agymgRequestEditServer, object: server)
+    }
+
+    public func consumeServerToEdit() -> MCPServerDefinition? {
+        defer { pendingServerToEdit = nil }
+        return pendingServerToEdit
+    }
+}
+
+/// Pure zero-I/O helpers for aggregating plugin usage across direct plugin telemetry and bundled MCPs.
+public enum PluginUsageHelper: Sendable {
+    public static func calls30d(
+        for pluginId: String,
+        projectId: String?,
+        in usage: ContextUsageSnapshot
+    ) -> Int {
+        let stats = usage.pluginStats(for: pluginId)
+        var calls = projectId.map { stats.calls(inProject: $0) } ?? stats.totalCalls30d
+        if calls == 0 {
+            for mcpId in usage.bundledMCPIds(forPlugin: pluginId) {
+                let sStats = usage.mcpStats(for: mcpId)
+                calls += projectId.map { sStats.calls(inProject: $0) } ?? sStats.totalCalls30d
+            }
+        }
+        return calls
+    }
+
+    public static func usedProjectIds(
+        for pluginId: String,
+        in usage: ContextUsageSnapshot,
+        validProjectIds: Set<String>
+    ) -> [String] {
+        var ids = Set(usage.pluginStats(for: pluginId).usedProjectIds)
+        if ids.isEmpty {
+            for mcpId in usage.bundledMCPIds(forPlugin: pluginId) {
+                ids.formUnion(usage.mcpStats(for: mcpId).usedProjectIds)
+            }
+        }
+        return ids.filter { validProjectIds.contains($0) }.sorted()
+    }
+}

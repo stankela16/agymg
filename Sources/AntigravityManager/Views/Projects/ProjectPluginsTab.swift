@@ -97,11 +97,15 @@ public struct ProjectPluginsTab: View {
         isProjectEnabled: Bool,
         projectName: String
     ) -> some View {
-        let stats = state.contextUsage.pluginStats(for: plugin.id)
-        let callsHere = stats.calls(inProject: projectId)
+        let hasScanned = state.contextUsage.scannedSessionsCount > 0
+        let callsHere = PluginUsageHelper.calls30d(
+            for: plugin.id,
+            projectId: projectId,
+            in: state.contextUsage
+        )
         let footprint = state.contextUsage.pluginFootprint(for: plugin.id)
         let isActive = isGlobal || isProjectEnabled
-        let isDormant = isActive && callsHere == 0
+        let isDormant = hasScanned && isActive && callsHere == 0
 
         let status: SemanticStatus = isGlobal ? .active : (isProjectEnabled ? .projectLinked : .inactive)
         let scope: HighDensityScopeBadge = isGlobal ? .global : (isProjectEnabled ? .project() : .vault)
@@ -156,7 +160,7 @@ public struct ProjectPluginsTab: View {
             subtitle: plugin.description.isEmpty ? plugin.id : plugin.description,
             transportBadge: bundleTag,
             scope: scope,
-            calls30d: callsHere,
+            calls30d: hasScanned ? callsHere : nil,
             isDormant: isDormant,
             footprintTokens: footprint.claudeStartupTokens > 0 ? footprint.claudeStartupTokens : nil,
             isOn: toggleBinding,

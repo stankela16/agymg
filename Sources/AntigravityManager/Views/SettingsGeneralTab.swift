@@ -172,7 +172,7 @@ public struct SettingsGeneralTab: View {
                     Text("Show Dock Icon When Closed")
                         .font(DesignTokens.Typography.rowTitle)
                         .foregroundStyle(DesignTokens.ink)
-                    Text("Keep agymg quietly in the menu bar when Control Center is closed.")
+                    Text("Keep the agymg icon in the Dock even when Control Center is closed.")
                         .font(DesignTokens.Typography.rowSubtitle)
                         .foregroundStyle(DesignTokens.inkSecondary)
                         .fixedSize(horizontal: false, vertical: true)

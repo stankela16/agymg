@@ -31,7 +31,28 @@ public final class SkillEditorState {
     }
 
     public var lineCount: Int {
-        content.components(separatedBy: .newlines).count
+        Self.countLines(in: content)
+    }
+
+    /// Zero-allocation line counter supporting LF, CR, and CRLF line endings.
+    public nonisolated static func countLines(in text: String) -> Int {
+        guard !text.isEmpty else { return 1 }
+        var count = 1
+        var prevCR = false
+        for byte in text.utf8 {
+            if byte == 0x0D { // \r
+                count += 1
+                prevCR = true
+            } else if byte == 0x0A { // \n
+                if !prevCR {
+                    count += 1
+                }
+                prevCR = false
+            } else {
+                prevCR = false
+            }
+        }
+        return count
     }
 
     public var characterCount: Int {
@@ -210,6 +231,7 @@ public final class SkillEditorState {
                 newSkill.origin = .vault
                 newSkill.path = targetURL.path
                 hasForkedToVault = true
+                rebindEditorToVaultDirectory(targetURL, previousSourceDir: sourceURL)
                 statusFeedback = "✓ Forked to Master Vault (\(skill.id))"
                 return newSkill
             }
@@ -230,15 +252,67 @@ public final class SkillEditorState {
             newSkill.origin = .vault
             newSkill.path = targetURL.path
             hasForkedToVault = true
-            let forkedMainMd = targetURL.appendingPathComponent("SKILL.md")
-            if fm.fileExists(atPath: forkedMainMd.path) {
-                targetFileURL = forkedMainMd
-            }
+            rebindEditorToVaultDirectory(targetURL, previousSourceDir: sourceURL)
             statusFeedback = "✓ Forked to Master Vault (\(skill.id))"
             return newSkill
         } catch {
             statusFeedback = "Error forking to Vault: \(error.localizedDescription)"
             return nil
+        }
+    }
+
+    /// Rebuilds `availableFiles` from the forked Vault directory, maps the active file's relative path
+    /// into the Vault fork (falling back to Vault `SKILL.md`), and reloads content so the editor never
+    /// points back at read-only built-in files or mismatches `targetFileURL` and `content`.
+    private func rebindEditorToVaultDirectory(_ vaultSkillDir: URL, previousSourceDir: URL) {
+        let previousURL = targetFileURL
+        let forkedFiles = Self.discoverFiles(at: vaultSkillDir)
+        availableFiles = forkedFiles
+
+        let resolvedSourcePrefix = previousSourceDir.resolvingSymlinksInPath().path
+        let rawSourcePrefix = previousSourceDir.standardizedFileURL.path
+
+        var mappedURL: URL? = nil
+        if let previousURL {
+            let candidatePaths = [
+                previousURL.resolvingSymlinksInPath().path,
+                previousURL.standardizedFileURL.path
+            ]
+            for candidatePath in candidatePaths {
+                let prefixWithSlash: String
+                if candidatePath.hasPrefix(resolvedSourcePrefix + "/") {
+                    prefixWithSlash = resolvedSourcePrefix + "/"
+                } else if candidatePath.hasPrefix(rawSourcePrefix + "/") {
+                    prefixWithSlash = rawSourcePrefix + "/"
+                } else {
+                    continue
+                }
+                let relativePath = String(candidatePath.dropFirst(prefixWithSlash.count))
+                if !relativePath.isEmpty {
+                    let candidateVaultFile = vaultSkillDir.appendingPathComponent(relativePath)
+                    if FileManager.default.fileExists(atPath: candidateVaultFile.path) {
+                        mappedURL = candidateVaultFile
+                        break
+                    }
+                }
+            }
+        }
+
+        let fallbackMain = vaultSkillDir.appendingPathComponent("SKILL.md")
+        let nextURL: URL
+        if let mappedURL {
+            nextURL = mappedURL
+        } else if let firstDiscovered = forkedFiles.first {
+            nextURL = firstDiscovered
+        } else {
+            nextURL = fallbackMain
+        }
+
+        targetFileURL = nextURL
+        if let reloaded = try? String(contentsOf: nextURL, encoding: .utf8) {
+            content = reloaded
+            originalContent = reloaded
+            errorMessage = nil
         }
     }
 

@@ -31,7 +31,7 @@ public struct GlobalCoreInspectorView: View {
                 }
                 Spacer()
                 Text("LIVE")
-                    .font(.system(size: 9, weight: .bold, design: .monospaced))
+                    .font(.system(size: 11, weight: .bold, design: .monospaced))
                     .foregroundStyle(DesignTokens.tierOrange)
                     .padding(.horizontal, 4).padding(.vertical, 1)
                     .background(DesignTokens.tierOrange.opacity(0.15))
@@ -46,10 +46,10 @@ public struct GlobalCoreInspectorView: View {
 
             HStack(spacing: 4) {
                 Image(systemName: "info.circle")
-                    .font(.system(size: 10))
+                    .font(.system(size: 11))
                     .foregroundStyle(DesignTokens.inkTertiary)
                 Text("Active tools are automatically written to these paths.")
-                    .font(.system(size: 9.5))
+                    .font(.system(size: 11))
                     .foregroundStyle(DesignTokens.inkTertiary)
             }
             .padding(.top, 2)
@@ -73,7 +73,7 @@ public struct GlobalCoreInspectorView: View {
                 }
                 Spacer()
                 Text("TIP")
-                    .font(.system(size: 9, weight: .bold, design: .monospaced))
+                    .font(.system(size: 11, weight: .bold, design: .monospaced))
                     .foregroundStyle(DesignTokens.secondary)
                     .padding(.horizontal, 4).padding(.vertical, 1)
                     .background(DesignTokens.secondaryContainer.opacity(0.3))
@@ -81,7 +81,7 @@ public struct GlobalCoreInspectorView: View {
             }
 
             Text("Every active global tool is loaded into the system prompt of every new chat. Keep only universal tools here (e.g., GitHub, ask, code review) and scope specialized tools to individual projects.")
-                .font(.system(size: 10.5))
+                .font(.system(size: 11))
                 .foregroundStyle(DesignTokens.inkSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -104,7 +104,7 @@ public struct GlobalCoreInspectorView: View {
                 }
                 Spacer()
                 Text("\(state.projects.count) projects")
-                    .font(.system(size: 9.5, design: .monospaced))
+                    .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(DesignTokens.inkSecondary)
             }
 
@@ -117,7 +117,7 @@ public struct GlobalCoreInspectorView: View {
                             .lineLimit(1)
                         Spacer()
                         Text("+\(state.globalServerIds.count) Global")
-                            .font(.system(size: 9, design: .monospaced))
+                            .font(.system(size: 11, design: .monospaced))
                             .foregroundStyle(DesignTokens.inkTertiary)
                     }
                 }
@@ -142,7 +142,7 @@ public struct GlobalCoreInspectorView: View {
                 }
                 Spacer()
                 Text(state.isSyncing ? "SYNCING" : "SYNCED")
-                    .font(.system(size: 9, weight: .bold, design: .monospaced))
+                    .font(.system(size: 11, weight: .bold, design: .monospaced))
                     .foregroundStyle(state.isSyncing ? DesignTokens.tierOrange : DesignTokens.secondary)
                     .padding(.horizontal, 4).padding(.vertical, 1)
                     .background(
@@ -154,19 +154,19 @@ public struct GlobalCoreInspectorView: View {
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
-                    Text("Active servers:").font(.system(size: 9.5)).foregroundStyle(DesignTokens.inkTertiary)
+                    Text("Active servers:").font(.system(size: 11)).foregroundStyle(DesignTokens.inkTertiary)
                     Spacer()
-                    Text("\(state.globalServerIds.count) / \(state.servers.count)").font(.system(size: 9.5, weight: .medium, design: .monospaced)).foregroundStyle(DesignTokens.inkSecondary)
+                    Text("\(state.globalServerIds.count) / \(state.servers.count)").font(.system(size: 11, weight: .medium, design: .monospaced)).foregroundStyle(DesignTokens.inkSecondary)
                 }
                 HStack {
-                    Text("Active skills:").font(.system(size: 9.5)).foregroundStyle(DesignTokens.inkTertiary)
+                    Text("Active skills:").font(.system(size: 11)).foregroundStyle(DesignTokens.inkTertiary)
                     Spacer()
-                    Text("\(state.globalSkillIds.count) / \(state.skills.count)").font(.system(size: 9.5, weight: .medium, design: .monospaced)).foregroundStyle(DesignTokens.inkSecondary)
+                    Text("\(state.globalSkillIds.count) / \(state.skills.count)").font(.system(size: 11, weight: .medium, design: .monospaced)).foregroundStyle(DesignTokens.inkSecondary)
                 }
                 HStack {
-                    Text("Last sync:").font(.system(size: 9.5)).foregroundStyle(DesignTokens.inkTertiary)
+                    Text("Last sync:").font(.system(size: 11)).foregroundStyle(DesignTokens.inkTertiary)
                     Spacer()
-                    Text(state.lastSyncDate?.formatted(date: .omitted, time: .shortened) ?? "Not synced").font(.system(size: 9.5, weight: .medium, design: .monospaced)).foregroundStyle(DesignTokens.secondary)
+                    Text(state.lastSyncDate?.formatted(date: .omitted, time: .shortened) ?? "Not synced").font(.system(size: 11, weight: .medium, design: .monospaced)).foregroundStyle(DesignTokens.secondary)
                 }
             }
         }
@@ -178,8 +178,8 @@ public struct GlobalCoreInspectorView: View {
 
     private func pathRow(label: String, path: String) -> some View {
         VStack(alignment: .leading, spacing: 1) {
-            Text(label).font(.system(size: 9.5, weight: .medium)).foregroundStyle(DesignTokens.inkTertiary)
-            Text(path).font(.system(size: 9.5, design: .monospaced)).foregroundStyle(DesignTokens.inkSecondary)
+            Text(label).font(.system(size: 11, weight: .medium)).foregroundStyle(DesignTokens.inkTertiary)
+            Text(path).font(.system(size: 11, design: .monospaced)).foregroundStyle(DesignTokens.inkSecondary)
                 .lineLimit(1).truncationMode(.middle)
         }
     }

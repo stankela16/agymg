@@ -136,7 +136,7 @@ public struct ResourceCardView<LeadingBadge: View, Actions: View>: View {
             .accessibilityLabel("Copy \(cmd)")
         }
         .padding(.horizontal, DesignTokens.Spacing.sm)
-        .padding(.vertical, 6)
+        .padding(.vertical, DesignTokens.Spacing.xxs)
         .background(DesignTokens.surfaceContainerLow)
         .clipShape(RoundedRectangle(cornerRadius: DesignTokens.CornerRadius.sm))
         .overlay(

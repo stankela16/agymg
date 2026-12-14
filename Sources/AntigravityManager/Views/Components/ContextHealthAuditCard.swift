@@ -33,13 +33,13 @@ public struct ContextHealthBadge: View {
 
             if compact {
                 Text(summary.health.badgeLabel)
-                    .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                    .font(.system(size: 11, weight: .bold, design: .monospaced))
                     .foregroundStyle(accentColor)
             } else {
                 Text(summary.totalDormantCount > 0
                      ? "\(summary.health.badgeLabel) · \(summary.totalDormantCount) dormant"
                      : summary.health.badgeLabel)
-                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                    .font(.system(size: 11, weight: .bold, design: .monospaced))
                     .foregroundStyle(accentColor)
             }
         }
@@ -163,7 +163,7 @@ public struct WorkspaceContextAuditCard: View {
                     state.disableDormantProjectResources(projectId: project.id)
                 } label: {
                     Label("Disable Dormant (\(summary.dormantProjectTotalCount))", systemImage: "wand.and.stars")
-                        .font(.system(size: 10, weight: .semibold))
+                        .font(.system(size: 11, weight: .semibold))
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.mini)
@@ -180,7 +180,7 @@ public struct WorkspaceContextAuditCard: View {
                         .controlSize(.mini)
                 } else {
                     Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 10.5, weight: .semibold))
+                        .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(DesignTokens.inkSecondary)
                 }
             }
@@ -214,13 +214,13 @@ public struct WorkspaceContextAuditCard: View {
     private func metricTile(label: String, value: String, caption: String, highlight: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(label)
-                .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                .font(.system(size: 11, weight: .bold, design: .monospaced))
                 .foregroundStyle(DesignTokens.inkTertiary)
             Text(value)
                 .font(.system(size: 12.5, weight: .bold, design: .monospaced))
                 .foregroundStyle(highlight ? DesignTokens.tierOrange : DesignTokens.ink)
             Text(caption)
-                .font(.system(size: 9))
+                .font(.system(size: 11))
                 .foregroundStyle(DesignTokens.inkSecondary)
                 .lineLimit(1)
         }
@@ -233,13 +233,13 @@ public struct WorkspaceContextAuditCard: View {
     private var dormantListSection: some View {
         VStack(alignment: .leading, spacing: DesignTokens.Spacing.xxs) {
             Text("TOP DORMANT RESOURCES (0 CALLS IN 30 DAYS)")
-                .font(.system(size: 9, weight: .bold, design: .monospaced))
+                .font(.system(size: 11, weight: .bold, design: .monospaced))
                 .foregroundStyle(DesignTokens.inkTertiary)
 
             ForEach(dormantItems.prefix(6)) { item in
                 HStack(spacing: DesignTokens.Spacing.xs) {
                     Image(systemName: item.kind == .mcp ? "server.rack" : "sparkles")
-                        .font(.system(size: 10))
+                        .font(.system(size: 11))
                         .foregroundStyle(DesignTokens.inkTertiary)
                         .frame(width: 14)
 
@@ -251,7 +251,7 @@ public struct WorkspaceContextAuditCard: View {
                                 .lineLimit(1)
 
                             Text(item.isGlobal ? "GLOBAL" : "PROJECT")
-                                .font(.system(size: 7.5, weight: .bold, design: .monospaced))
+                                .font(.system(size: 11, weight: .bold, design: .monospaced))
                                 .foregroundStyle(item.isGlobal ? DesignTokens.tierOrange : DesignTokens.secondary)
                                 .padding(.horizontal, 4)
                                 .padding(.vertical, 1)
@@ -260,7 +260,7 @@ public struct WorkspaceContextAuditCard: View {
                         }
 
                         Text(itemSubtitle(item))
-                            .font(.system(size: 9.5, design: .monospaced))
+                            .font(.system(size: 11, design: .monospaced))
                             .foregroundStyle(DesignTokens.inkTertiary)
                             .lineLimit(1)
                     }
@@ -274,7 +274,7 @@ public struct WorkspaceContextAuditCard: View {
 
             if dormantItems.count > 6 {
                 Text("+\(dormantItems.count - 6) more dormant resources")
-                    .font(.system(size: 9.5))
+                    .font(.system(size: 11))
                     .foregroundStyle(DesignTokens.inkTertiary)
                     .padding(.top, 2)
             }

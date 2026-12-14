@@ -50,7 +50,7 @@ public struct GlobalCoreView: View {
                         .foregroundStyle(DesignTokens.ink)
 
                     Text("ALWAYS ACTIVE")
-                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                        .font(.system(size: 11, weight: .bold, design: .monospaced))
                         .foregroundStyle(DesignTokens.tierOrange)
                         .padding(.horizontal, DesignTokens.Spacing.xs)
                         .padding(.vertical, DesignTokens.Spacing.xxs)
@@ -66,7 +66,7 @@ public struct GlobalCoreView: View {
                         .font(.system(size: 11))
                         .foregroundStyle(DesignTokens.inkSecondary)
                     Text("~/.gemini/config/")
-                        .font(.system(size: 10, design: .monospaced))
+                        .font(.system(size: 11, design: .monospaced))
                         .padding(.horizontal, 5)
                         .padding(.vertical, 1)
                         .background(DesignTokens.surfaceContainer)

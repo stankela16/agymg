@@ -6,6 +6,7 @@ public struct SkillEditorSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var editorState: SkillEditorState
+    @State private var showUnsavedChangesAlert: Bool = false
 
     public init(skill: SkillDefinition, onSave: ((String) -> Void)? = nil) {
         self.skill = skill
@@ -22,10 +23,11 @@ public struct SkillEditorSheet: View {
                 targetFileURL: state.targetFileURL,
                 isReadOnly: state.isReadOnly,
                 onForkToVault: {
-                    _ = state.forkToVault()
-                    onSave?(state.content)
+                    if state.forkToVault() != nil {
+                        onSave?(state.content)
+                    }
                 },
-                onDismiss: { dismiss() }
+                onDismiss: { requestClose() }
             )
 
             Divider()
@@ -35,7 +37,9 @@ public struct SkillEditorSheet: View {
                     files: state.availableFiles,
                     selectedFileURL: state.targetFileURL,
                     onSelectFile: { file in
-                        state.switchToFile(file, onSave: onSave)
+                        Task {
+                            await state.switchToFileAsync(file, onSave: onSave)
+                        }
                     }
                 )
                 Divider()
@@ -71,15 +75,38 @@ public struct SkillEditorSheet: View {
                 isReadOnly: state.isReadOnly,
                 statusFeedback: state.statusFeedback,
                 onDiscard: { state.discardChanges() },
-                onClose: { dismiss() },
+                onClose: { requestClose() },
                 onSave: { state.saveChanges(onSave: onSave) }
             )
         }
         .frame(minWidth: 780, idealWidth: 880, maxWidth: 1100,
                minHeight: 520, idealHeight: 620, maxHeight: 850)
         .background(DesignTokens.Colors.windowBackground)
-        .onAppear {
-            state.discoverAndLoadFiles()
+        .task(id: skill.id) {
+            await state.discoverAndLoadFilesAsync()
+        }
+        .alert("Unsaved Changes", isPresented: $showUnsavedChangesAlert) {
+            Button("Save & Close") {
+                editorState.saveChanges(onSave: onSave)
+                if !editorState.isModified {
+                    dismiss()
+                }
+            }
+            Button("Discard Changes", role: .destructive) {
+                editorState.discardChanges()
+                dismiss()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("You have unsaved changes in \(editorState.targetFileURL?.lastPathComponent ?? "SKILL.md"). Save them before closing?")
+        }
+    }
+
+    private func requestClose() {
+        if editorState.isModified && !editorState.isReadOnly {
+            showUnsavedChangesAlert = true
+        } else {
+            dismiss()
         }
     }
 }

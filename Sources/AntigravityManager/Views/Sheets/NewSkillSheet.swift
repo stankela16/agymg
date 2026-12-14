@@ -108,6 +108,10 @@ public struct NewSkillSheet: View {
         }
         .frame(width: 540, height: 480)
         .background(DesignTokens.windowBackground)
+        .onChange(of: mode) { _, _ in
+            skillId = ""
+            errorMessage = nil
+        }
     }
 
     @ViewBuilder
@@ -120,10 +124,12 @@ public struct NewSkillSheet: View {
             TextField("e.g., Code Review Swarm", text: $displayName)
                 .textFieldStyle(.roundedBorder)
                 .accessibilityLabel("Skill Name")
-                .onChange(of: displayName) { _, newVal in
-                    if skillId.isEmpty || skillId == deriveSlug(from: newVal) {
-                        skillId = deriveSlug(from: newVal)
-                    }
+                .onChange(of: displayName) { oldVal, newVal in
+                    skillId = Self.updatedAutoSlug(
+                        currentSkillId: skillId,
+                        oldDisplayName: oldVal,
+                        newDisplayName: newVal
+                    )
                 }
 
             HStack(spacing: DesignTokens.Spacing.xs) {
@@ -326,11 +332,22 @@ public struct NewSkillSheet: View {
         }
     }
 
-    private func deriveSlug(from name: String) -> String {
+    public nonisolated static func deriveSlug(from name: String) -> String {
         name.lowercased()
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: " ", with: "-")
             .filter { $0.isLetter || $0.isNumber || $0 == "-" }
+    }
+
+    public nonisolated static func updatedAutoSlug(
+        currentSkillId: String,
+        oldDisplayName: String,
+        newDisplayName: String
+    ) -> String {
+        if currentSkillId.isEmpty || currentSkillId == deriveSlug(from: oldDisplayName) {
+            return deriveSlug(from: newDisplayName)
+        }
+        return currentSkillId
     }
 
     private func submitAction() {
@@ -366,8 +383,8 @@ public struct NewSkillSheet: View {
                 }
                 await MainActor.run {
                     isCreating = false
-                    dismiss()
                     onCreated?(skill)
+                    dismiss()
                 }
             } catch {
                 await MainActor.run {

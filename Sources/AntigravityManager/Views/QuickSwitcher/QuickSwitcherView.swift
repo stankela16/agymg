@@ -92,7 +92,11 @@ public enum QuickSwitcherMatcher: Sendable {
                 var bestSecondary: Int? = nil
                 for field in secondaryLowers {
                     if let s = scoreToken(token, in: field) {
-                        if bestSecondary == nil || s > bestSecondary! {
+                        if let currentBest = bestSecondary {
+                            if s > currentBest {
+                                bestSecondary = s
+                            }
+                        } else {
                             bestSecondary = s
                         }
                     }
@@ -176,9 +180,44 @@ public final class QuickSwitcherSession {
 
     public var selectedIndex: Int = 0
     public var hasNavigatedList: Bool = false
+    public var isPresented: Bool = false
     public var presentationToken: UUID = UUID()
+    public var focusRequestToken: UUID = UUID()
+
+    /// Frozen snapshot of item IDs that were enabled when the current scope/session opened,
+    /// keeping list ordering stable during toggles so pressing Return twice toggles the same item.
+    @ObservationIgnored private var pinnedActiveOrderIds: Set<String>? = nil
+
+    public var shouldSpaceToggle: Bool {
+        query.isEmpty
+    }
 
     public init() {}
+
+    public func requestFocus() {
+        focusRequestToken = UUID()
+    }
+
+    public func captureActiveOrderSnapshot(for state: AppState) {
+        var ids = Set<String>()
+        for server in state.servers {
+            let item = QuickSwitcherItem.mcp(server)
+            if isItemEnabled(item, state: state) { ids.insert(item.id) }
+        }
+        for skill in state.skills {
+            let item = QuickSwitcherItem.skill(skill)
+            if isItemEnabled(item, state: state) { ids.insert(item.id) }
+        }
+        for plugin in state.plugins {
+            let item = QuickSwitcherItem.plugin(plugin)
+            if isItemEnabled(item, state: state) { ids.insert(item.id) }
+        }
+        for project in state.projects {
+            let item = QuickSwitcherItem.project(project)
+            if isItemEnabled(item, state: state) { ids.insert(item.id) }
+        }
+        pinnedActiveOrderIds = ids
+    }
 
     public func reset(for state: AppState) {
         query = ""
@@ -189,7 +228,13 @@ public final class QuickSwitcherSession {
         } else {
             scope = .global
         }
+        captureActiveOrderSnapshot(for: state)
         presentationToken = UUID()
+    }
+
+    public func setScope(_ newScope: QuickSwitcherScope, state: AppState) {
+        scope = newScope
+        captureActiveOrderSnapshot(for: state)
     }
 
     public func availableScopes(for state: AppState) -> [QuickSwitcherScope] {
@@ -220,9 +265,9 @@ public final class QuickSwitcherSession {
             } else {
                 nextIndex = (currentIndex + 1) % scopes.count
             }
-            scope = scopes[nextIndex]
+            setScope(scopes[nextIndex], state: state)
         } else {
-            scope = scopes[0]
+            setScope(scopes[0], state: state)
         }
     }
 
@@ -274,11 +319,11 @@ public final class QuickSwitcherSession {
         var candidates: [(item: QuickSwitcherItem, score: Int, active: Bool, sectionOrder: Int)] = []
 
         func appendIfMatched(_ item: QuickSwitcherItem, primary: String, secondary: [String], sectionOrder: Int) {
-            let active = isItemEnabled(item, state: state)
+            let sortActive = pinnedActiveOrderIds?.contains(item.id) ?? isItemEnabled(item, state: state)
             if trimmed.isEmpty {
-                candidates.append((item, active ? 10 : 0, active, sectionOrder))
+                candidates.append((item, sortActive ? 10 : 0, sortActive, sectionOrder))
             } else if let score = QuickSwitcherMatcher.score(query: trimmed, primary: primary, secondary: secondary) {
-                candidates.append((item, score, active, sectionOrder))
+                candidates.append((item, score, sortActive, sectionOrder))
             }
         }
 
@@ -349,14 +394,25 @@ public final class QuickSwitcherSession {
     public func activateSelected(state: AppState, items: [QuickSwitcherItem]) {
         guard !items.isEmpty else { return }
         let idx = min(max(selectedIndex, 0), items.count - 1)
-        activate(item: items[idx], state: state)
+        let targetItem = items[idx]
+        if pinnedActiveOrderIds == nil {
+            captureActiveOrderSnapshot(for: state)
+        }
+        activate(item: targetItem, state: state)
+        if case .project = targetItem {
+            return
+        }
+        let updatedItems = filteredItems(for: state)
+        if let anchored = updatedItems.firstIndex(where: { $0.id == targetItem.id }) {
+            selectedIndex = anchored
+        }
     }
 
     public func activate(item: QuickSwitcherItem, state: AppState) {
         switch item {
         case .project(let project):
             state.selectedProjectId = project.id
-            scope = .project(project.id)
+            setScope(.project(project.id), state: state)
             query = ""
             selectedIndex = 0
             hasNavigatedList = false
@@ -404,7 +460,18 @@ public final class QuickSwitcherSession {
     public func demoteSelectedToProjectOnly(state: AppState, items: [QuickSwitcherItem]) {
         guard !items.isEmpty else { return }
         let idx = min(max(selectedIndex, 0), items.count - 1)
-        demoteToProjectOnly(item: items[idx], state: state)
+        let targetItem = items[idx]
+        if pinnedActiveOrderIds == nil {
+            captureActiveOrderSnapshot(for: state)
+        }
+        demoteToProjectOnly(item: targetItem, state: state)
+        if case .project = targetItem {
+            return
+        }
+        let updatedItems = filteredItems(for: state)
+        if let anchored = updatedItems.firstIndex(where: { $0.id == targetItem.id }) {
+            selectedIndex = anchored
+        }
     }
 
     public func demoteToProjectOnly(item: QuickSwitcherItem, state: AppState) {
@@ -455,7 +522,7 @@ public final class QuickSwitcherSession {
 
         case .project(let project):
             state.selectedProjectId = project.id
-            scope = .project(project.id)
+            setScope(.project(project.id), state: state)
         }
     }
 }
@@ -509,15 +576,27 @@ public struct QuickSwitcherView: View {
                 .strokeBorder(Color(nsColor: .separatorColor), lineWidth: DesignTokens.borderStandard)
         )
         .onAppear {
-            focusSearchField()
+            if session.isPresented {
+                focusSearchField()
+            }
         }
-        .onChange(of: session.presentationToken) { _, _ in
-            focusSearchField()
+        .onChange(of: session.isPresented) { _, presented in
+            if !presented {
+                isSearchFocused = false
+            }
+        }
+        .onChange(of: session.focusRequestToken) { _, _ in
+            if session.isPresented {
+                focusSearchField()
+            }
         }
     }
 
     private func focusSearchField() {
+        isSearchFocused = false
         Task { @MainActor in
+            await Task.yield()
+            guard session.isPresented else { return }
             isSearchFocused = true
         }
     }
@@ -613,7 +692,7 @@ public struct QuickSwitcherView: View {
         }
 
         return Button {
-            session.scope = scopeOption
+            session.setScope(scopeOption, state: state)
             if case .project(let pid) = scopeOption {
                 state.selectedProjectId = pid
             }
@@ -913,6 +992,7 @@ public struct QuickSwitcherView: View {
     }
 
     private func callCount30d(for item: QuickSwitcherItem) -> Int? {
+        guard state.contextUsage.scannedSessionsCount > 0 else { return nil }
         let projectId: String? = {
             if case .project(let pid) = session.scope { return pid }
             return nil
@@ -926,8 +1006,11 @@ public struct QuickSwitcherView: View {
             let stats = state.contextUsage.skillStats(for: s.id)
             return projectId.map { stats.calls(inProject: $0) } ?? stats.totalCalls30d
         case .plugin(let p):
-            let stats = state.contextUsage.pluginStats(for: p.id)
-            return projectId.map { stats.calls(inProject: $0) } ?? stats.totalCalls30d
+            return PluginUsageHelper.calls30d(
+                for: p.id,
+                projectId: projectId,
+                in: state.contextUsage
+            )
         case .project:
             return nil
         }

@@ -197,11 +197,12 @@ public struct ProjectSkillsTab: View {
         isProjectEnabled: Bool,
         projectName: String
     ) -> some View {
+        let hasScanned = state.contextUsage.scannedSessionsCount > 0
         let stats = state.contextUsage.skillStats(for: skill.id)
         let callsHere = stats.calls(inProject: projectId)
         let footprint = state.contextUsage.skillFootprint(for: skill.id)
         let isActive = isGlobal || isProjectEnabled
-        let isDormant = isActive && callsHere == 0
+        let isDormant = hasScanned && isActive && callsHere == 0
 
         let status: SemanticStatus = isGlobal ? .active : (isProjectEnabled ? .projectLinked : .inactive)
         let scope: HighDensityScopeBadge = isGlobal ? .global : (isProjectEnabled ? .project() : .vault)
@@ -241,7 +242,7 @@ public struct ProjectSkillsTab: View {
             subtitle: skill.description.isEmpty ? skill.id : skill.description,
             transportBadge: skill.category,
             scope: scope,
-            calls30d: callsHere,
+            calls30d: hasScanned ? callsHere : nil,
             isDormant: isDormant,
             footprintTokens: footprint.antigravityStartupTokens > 0 ? footprint.antigravityStartupTokens : nil,
             isOn: toggleBinding,

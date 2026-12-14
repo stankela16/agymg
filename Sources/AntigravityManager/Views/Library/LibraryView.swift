@@ -378,11 +378,15 @@ public struct LibraryView: View {
             if scopedProjectsCount > 0 { return .projectLinked }
             return .inactive
         }()
+        let hasScanned = state.contextUsage.scannedSessionsCount > 0
         let scopeBadge: HighDensityScopeBadge = {
+            if isGlobal {
+                return .global
+            }
             if scopedProjectsCount > 0 {
                 return .projectCount(scopedProjectsCount)
             }
-            return isGlobal ? .global : .vault
+            return .vault
         }()
         let transportShort: String = {
             if let explicit = server.config["type"]?.stringValue?.lowercased(), explicit == "sse" {
@@ -398,7 +402,7 @@ public struct LibraryView: View {
             transportBadge: transportShort,
             scope: scopeBadge,
             scopeMenuActions: serverScopeMenuActions(for: server, isGlobal: isGlobal, stats: stats),
-            calls30d: stats.totalCalls30d,
+            calls30d: hasScanned ? stats.totalCalls30d : nil,
             isDormant: isDormant,
             footprintTokens: footprint.claudeStartupTokens > 0 ? footprint.claudeStartupTokens : nil,
             warning: HighDensityRowWarning.from(health),
@@ -576,12 +580,16 @@ public struct LibraryView: View {
         let stats = state.contextUsage.skillStats(for: skill.id)
         let footprint = state.contextUsage.skillFootprint(for: skill.id)
         let isDormant = isSkillDormant(skill)
+        let hasScanned = state.contextUsage.scannedSessionsCount > 0
         let status: SemanticStatus = isGlobal ? .active : (scopedProjectsCount > 0 ? .projectLinked : .inactive)
         let scopeBadge: HighDensityScopeBadge = {
+            if isGlobal {
+                return .global
+            }
             if scopedProjectsCount > 0 {
                 return .projectCount(scopedProjectsCount)
             }
-            return isGlobal ? .global : .vault
+            return .vault
         }()
 
         return HighDensityRow(
@@ -591,7 +599,7 @@ public struct LibraryView: View {
             transportBadge: skill.category,
             scope: scopeBadge,
             scopeMenuActions: skillScopeMenuActions(for: skill, isGlobal: isGlobal, stats: stats),
-            calls30d: stats.totalCalls30d,
+            calls30d: hasScanned ? stats.totalCalls30d : nil,
             isDormant: isDormant,
             footprintTokens: footprint.antigravityStartupTokens > 0 ? footprint.antigravityStartupTokens : nil,
             isOn: Binding(
@@ -716,15 +724,19 @@ public struct LibraryView: View {
     private func pluginRow(for plugin: PluginDefinition) -> some View {
         let isGlobal = state.globalPluginIds.contains(plugin.id)
         let scopedProjectsCount = state.projects.filter { $0.enabledPluginIds.contains(plugin.id) }.count
-        let stats = state.contextUsage.pluginStats(for: plugin.id)
+        let hasScanned = state.contextUsage.scannedSessionsCount > 0
+        let calls30d = PluginUsageHelper.calls30d(for: plugin.id, projectId: nil, in: state.contextUsage)
         let footprint = state.contextUsage.pluginFootprint(for: plugin.id)
         let isDormant = isPluginDormant(plugin)
         let status: SemanticStatus = isGlobal ? .active : (scopedProjectsCount > 0 ? .projectLinked : .inactive)
         let scopeBadge: HighDensityScopeBadge = {
+            if isGlobal {
+                return .global
+            }
             if scopedProjectsCount > 0 {
                 return .projectCount(scopedProjectsCount)
             }
-            return isGlobal ? .global : .vault
+            return .vault
         }()
 
         let badgeParts: [String] = {
@@ -750,7 +762,7 @@ public struct LibraryView: View {
             transportBadge: transportTag,
             scope: scopeBadge,
             scopeMenuActions: pluginScopeMenuActions(for: plugin, isGlobal: isGlobal),
-            calls30d: stats.totalCalls30d,
+            calls30d: hasScanned ? calls30d : nil,
             isDormant: isDormant,
             footprintTokens: footprint.claudeStartupTokens > 0 ? footprint.claudeStartupTokens : nil,
             isOn: Binding(
@@ -795,6 +807,31 @@ public struct LibraryView: View {
             )
         ]
 
+        if isGlobal {
+            let validProjectIds = Set(state.projects.map(\.id))
+            let usedProjects = PluginUsageHelper.usedProjectIds(
+                for: plugin.id,
+                in: state.contextUsage,
+                validProjectIds: validProjectIds
+            )
+            if !usedProjects.isEmpty {
+                actions.append(
+                    HighDensityScopeMenuAction(
+                        id: "demote-used",
+                        title: "Move to \(usedProjects.count) Used Project\(usedProjects.count == 1 ? "" : "s") Only",
+                        systemImage: "arrow.down.right.circle",
+                        action: {
+                            state.demoteGlobalResourceToProjects(
+                                kind: .plugin,
+                                id: plugin.id,
+                                projectIds: usedProjects
+                            )
+                        }
+                    )
+                )
+            }
+        }
+
         for project in state.projects {
             let isEnabled = project.enabledPluginIds.contains(plugin.id)
             actions.append(
@@ -813,6 +850,7 @@ public struct LibraryView: View {
     // MARK: - Dormancy & Issue Predicates
 
     private func isServerDormant(_ server: MCPServerDefinition) -> Bool {
+        guard state.contextUsage.scannedSessionsCount > 0 else { return false }
         let isActive = state.globalServerIds.contains(server.id)
             || state.projects.contains { $0.enabledMCPServerIds.contains(server.id) }
         return isActive && state.contextUsage.mcpStats(for: server.id).totalCalls30d == 0
@@ -824,20 +862,18 @@ public struct LibraryView: View {
     }
 
     private func isSkillDormant(_ skill: SkillDefinition) -> Bool {
+        guard state.contextUsage.scannedSessionsCount > 0 else { return false }
         let isActive = state.globalSkillIds.contains(skill.id)
             || state.projects.contains { $0.enabledSkillIds.contains(skill.id) }
         return isActive && state.contextUsage.skillStats(for: skill.id).totalCalls30d == 0
     }
 
     private func isPluginDormant(_ plugin: PluginDefinition) -> Bool {
+        guard state.contextUsage.scannedSessionsCount > 0 else { return false }
         let isActive = state.globalPluginIds.contains(plugin.id)
             || state.projects.contains { $0.enabledPluginIds.contains(plugin.id) }
         guard isActive else { return false }
-        var calls = state.contextUsage.pluginStats(for: plugin.id).totalCalls30d
-        for bundledId in state.contextUsage.bundledMCPIds(forPlugin: plugin.id) {
-            calls += state.contextUsage.mcpStats(for: bundledId).totalCalls30d
-        }
-        return calls == 0
+        return PluginUsageHelper.calls30d(for: plugin.id, projectId: nil, in: state.contextUsage) == 0
     }
 
     // MARK: - Containers & Empty States

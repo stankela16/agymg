@@ -131,6 +131,8 @@ public struct SlashCommandsTab: View {
                 }
                 .buttonStyle(.plain)
                 .keyboardShortcut(.cancelAction)
+                .help("Close command details (Esc)")
+                .accessibilityLabel("Close command details")
             }
             .padding(.horizontal, 24)
             .padding(.top, 20)
@@ -189,7 +191,7 @@ public struct SlashCommandsTab: View {
                                 .foregroundStyle(DesignTokens.inkTertiary)
                             Spacer()
                             Text("Runtime Directive")
-                                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                .font(.system(size: 11, weight: .bold, design: .monospaced))
                                 .foregroundStyle(DesignTokens.Colors.accentViolet)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)

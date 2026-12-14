@@ -575,16 +575,25 @@ public struct OmniImportSheet: View {
 
     // MARK: - Actions & Parsing
 
-    private func configureInitialScope() {
+    /// Resolves initial import target scope strictly from the explicit `initialTargetProjectId`
+    /// passed by the caller: a valid project ID targets that project, while `nil` (e.g. Library view)
+    /// defaults to Global Core instead of unexpectedly targeting `state.selectedProjectId`.
+    public nonisolated static func resolveInitialScope(
+        initialTargetProjectId: String?,
+        projects: [ProjectProfile]
+    ) -> OmniImportTargetScope {
         if let explicitProjectId = initialTargetProjectId,
-           state.projects.contains(where: { $0.id == explicitProjectId }) {
-            targetScope = .project(explicitProjectId)
-        } else if let selectedProjectId = state.selectedProjectId,
-                  state.projects.contains(where: { $0.id == selectedProjectId }) {
-            targetScope = .project(selectedProjectId)
-        } else {
-            targetScope = .globalCore
+           projects.contains(where: { $0.id == explicitProjectId }) {
+            return .project(explicitProjectId)
         }
+        return .globalCore
+    }
+
+    private func configureInitialScope() {
+        targetScope = Self.resolveInitialScope(
+            initialTargetProjectId: initialTargetProjectId,
+            projects: state.projects
+        )
     }
 
     private func pasteFromClipboard() {
@@ -595,6 +604,7 @@ public struct OmniImportSheet: View {
     }
 
     private func evaluateInput(_ text: String) async {
+        importError = nil
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             parsedCandidate = nil

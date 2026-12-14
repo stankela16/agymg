@@ -17,7 +17,9 @@ public struct EditMCPServerSheet: View {
     @State private var serverUrl: String = ""
     @State private var headerPairs: [EnvPair] = []
     @State private var activateGlobally: Bool = false
+    @State private var initialWasGlobal: Bool = false
     @State private var isSaving: Bool = false
+    @State private var validationError: String? = nil
 
     // Collapsible Quick-Fill Snippet state
     @State private var isQuickFillExpanded: Bool = false
@@ -45,9 +47,23 @@ public struct EditMCPServerSheet: View {
         }
     }
 
-    private let categories = [
+    private let defaultCategories = [
         "Tools", "Database", "Git", "Cloud", "Analytics", "Communication", "Payments", "Design"
     ]
+
+    private var availableCategories: [String] {
+        var result = defaultCategories
+        if let custom = server?.category.trimmingCharacters(in: .whitespacesAndNewlines),
+           !custom.isEmpty,
+           !result.contains(custom) {
+            result.append(custom)
+        }
+        let current = selectedCategory.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !current.isEmpty, !result.contains(current) {
+            result.append(current)
+        }
+        return result
+    }
 
     public init(state: AppState, server: MCPServerDefinition? = nil, addToGlobal: Bool = false) {
         self.state = state
@@ -56,6 +72,104 @@ public struct EditMCPServerSheet: View {
     }
 
     private var isEditing: Bool { server != nil }
+
+    /// Validates form inputs before saving so invalid IDs, duplicate IDs, or blank endpoints
+    /// surface an inline error instead of silently dismissing and losing edits.
+    public nonisolated static func validate(
+        serverId: String,
+        isEditing: Bool,
+        existingServerIds: Set<String>,
+        transportMode: TransportMode,
+        command: String,
+        serverUrl: String
+    ) -> String? {
+        let trimmedId = serverId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let candidateId = isEditing ? trimmedId : trimmedId.lowercased()
+        guard !candidateId.isEmpty else {
+            return "Server ID cannot be empty."
+        }
+        guard PathConstants.isSafeResourceId(candidateId) else {
+            return "Server ID '\(candidateId)' contains unsafe path characters or traversal segments."
+        }
+        if !isEditing && existingServerIds.contains(candidateId) {
+            return "An MCP server with ID '\(candidateId)' already exists in Master Vault."
+        }
+        switch transportMode {
+        case .stdio:
+            if command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return "Executable command cannot be empty for Command (Stdio) servers."
+            }
+        case .remote:
+            if serverUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return "Server URL cannot be empty for Remote (SSE / HTTP) servers."
+            }
+        }
+        return nil
+    }
+
+    /// Builds an updated MCP server config dictionary while stripping opposing transport keys
+    /// (including stale `"type"` markers when switching between stdio and remote transports).
+    public nonisolated static func buildConfig(
+        existingConfig: [String: JSONValue]?,
+        transportMode: TransportMode,
+        command: String,
+        argsText: String,
+        envPairs: [EnvPair],
+        serverUrl: String,
+        headerPairs: [EnvPair]
+    ) -> [String: JSONValue] {
+        var newConfig: [String: JSONValue] = existingConfig ?? [:]
+
+        switch transportMode {
+        case .stdio:
+            newConfig["command"] = .string(command.trimmingCharacters(in: .whitespacesAndNewlines))
+            newConfig.removeValue(forKey: "serverUrl")
+            newConfig.removeValue(forKey: "url")
+            newConfig.removeValue(forKey: "headers")
+            newConfig.removeValue(forKey: "type")
+
+            let args = argsText.components(separatedBy: .newlines)
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty }
+            if !args.isEmpty {
+                newConfig["args"] = .array(args.map { .string($0) })
+            } else {
+                newConfig.removeValue(forKey: "args")
+            }
+
+            var envDict: [String: JSONValue] = [:]
+            for pair in envPairs where !pair.key.trimmingCharacters(in: .whitespaces).isEmpty {
+                envDict[pair.key.trimmingCharacters(in: .whitespaces)] = .string(pair.value)
+            }
+            if !envDict.isEmpty {
+                newConfig["env"] = .object(envDict)
+            } else {
+                newConfig.removeValue(forKey: "env")
+            }
+
+        case .remote:
+            newConfig["serverUrl"] = .string(serverUrl.trimmingCharacters(in: .whitespacesAndNewlines))
+            newConfig.removeValue(forKey: "url")
+            newConfig.removeValue(forKey: "command")
+            newConfig.removeValue(forKey: "args")
+            newConfig.removeValue(forKey: "env")
+            if newConfig["type"]?.stringValue?.lowercased() == "stdio" {
+                newConfig.removeValue(forKey: "type")
+            }
+
+            var hDict: [String: JSONValue] = [:]
+            for pair in headerPairs where !pair.key.trimmingCharacters(in: .whitespaces).isEmpty {
+                hDict[pair.key.trimmingCharacters(in: .whitespaces)] = .string(pair.value)
+            }
+            if !hDict.isEmpty {
+                newConfig["headers"] = .object(hDict)
+            } else {
+                newConfig.removeValue(forKey: "headers")
+            }
+        }
+
+        return newConfig
+    }
 
     public static func isSensitiveKey(_ key: String) -> Bool {
         let upper = key.uppercased()
@@ -71,6 +185,23 @@ public struct EditMCPServerSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: DesignTokens.Spacing.md) {
                     quickFillDisclosureSection
+
+                    if let error = validationError {
+                        HStack(spacing: DesignTokens.Spacing.xs) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 13))
+                                .foregroundStyle(Color(nsColor: .systemRed))
+                                .accessibilityHidden(true)
+                            Text(error)
+                                .font(DesignTokens.Typography.metaMedium)
+                                .foregroundStyle(Color(nsColor: .systemRed))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(DesignTokens.Spacing.xs)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(DesignTokens.Colors.statusErrorBg)
+                        .clipShape(RoundedRectangle(cornerRadius: DesignTokens.CornerRadius.pillRadius, style: .continuous))
+                    }
 
                     // ID & Name
                     HStack(spacing: DesignTokens.Spacing.sm) {
@@ -101,7 +232,7 @@ public struct EditMCPServerSheet: View {
                                 .font(DesignTokens.Typography.sectionHeader)
                                 .foregroundStyle(Color.primary)
                             Picker("Category", selection: $selectedCategory) {
-                                ForEach(categories, id: \.self) { cat in
+                                ForEach(availableCategories, id: \.self) { cat in
                                     Text(cat).tag(cat)
                                 }
                             }
@@ -149,6 +280,10 @@ public struct EditMCPServerSheet: View {
         .frame(width: 600, height: 640)
         .background(DesignTokens.windowBackground)
         .onAppear { loadInitialData() }
+        .onChange(of: serverId) { _, _ in validationError = nil }
+        .onChange(of: command) { _, _ in validationError = nil }
+        .onChange(of: serverUrl) { _, _ in validationError = nil }
+        .onChange(of: transportMode) { _, _ in validationError = nil }
     }
 
     // MARK: - Collapsible Quick-Fill Snippet
@@ -507,11 +642,15 @@ public struct EditMCPServerSheet: View {
     // MARK: - Data Loading, Quick-Fill & Saving
 
     private func loadInitialData() {
+        validationError = nil
         if let s = server {
             serverId = s.id
             displayName = s.name
-            selectedCategory = categories.contains(s.category) ? s.category : "Tools"
-            activateGlobally = state.globalServerIds.contains(s.id)
+            let trimmedCat = s.category.trimmingCharacters(in: .whitespacesAndNewlines)
+            selectedCategory = trimmedCat.isEmpty ? "Tools" : trimmedCat
+            let wasGlobal = state.globalServerIds.contains(s.id)
+            initialWasGlobal = wasGlobal
+            activateGlobally = wasGlobal
 
             if let url = s.serverUrl {
                 transportMode = .remote
@@ -534,6 +673,7 @@ public struct EditMCPServerSheet: View {
                 }
             }
         } else {
+            initialWasGlobal = false
             activateGlobally = addToGlobal
         }
     }
@@ -562,7 +702,7 @@ public struct EditMCPServerSheet: View {
                         displayName = first.name
                     }
                 }
-                if categories.contains(first.category) {
+                if !first.category.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     selectedCategory = first.category
                 }
                 if let url = first.serverUrl {
@@ -607,61 +747,47 @@ public struct EditMCPServerSheet: View {
     }
 
     private func saveAction() {
-        let cleanId = serverId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !cleanId.isEmpty else { return }
-
-        isSaving = true
-
-        var newConfig: [String: JSONValue] = server?.config ?? [:]
-
-        if transportMode == .stdio {
-            newConfig["command"] = .string(command.trimmingCharacters(in: .whitespaces))
-            newConfig.removeValue(forKey: "serverUrl")
-            newConfig.removeValue(forKey: "url")
-            newConfig.removeValue(forKey: "headers")
-
-            let args = argsText.components(separatedBy: .newlines)
-                .map { $0.trimmingCharacters(in: .whitespaces) }
-                .filter { !$0.isEmpty }
-            if !args.isEmpty {
-                newConfig["args"] = .array(args.map { .string($0) })
-            } else {
-                newConfig.removeValue(forKey: "args")
-            }
-
-            var envDict: [String: JSONValue] = [:]
-            for pair in envPairs where !pair.key.trimmingCharacters(in: .whitespaces).isEmpty {
-                envDict[pair.key.trimmingCharacters(in: .whitespaces)] = .string(pair.value)
-            }
-            if !envDict.isEmpty {
-                newConfig["env"] = .object(envDict)
-            } else {
-                newConfig.removeValue(forKey: "env")
-            }
-        } else {
-            newConfig["serverUrl"] = .string(serverUrl.trimmingCharacters(in: .whitespaces))
-            newConfig.removeValue(forKey: "url")
-            newConfig.removeValue(forKey: "command")
-            newConfig.removeValue(forKey: "args")
-            newConfig.removeValue(forKey: "env")
-
-            var hDict: [String: JSONValue] = [:]
-            for pair in headerPairs where !pair.key.trimmingCharacters(in: .whitespaces).isEmpty {
-                hDict[pair.key.trimmingCharacters(in: .whitespaces)] = .string(pair.value)
-            }
-            if !hDict.isEmpty {
-                newConfig["headers"] = .object(hDict)
-            } else {
-                newConfig.removeValue(forKey: "headers")
-            }
+        let existingIds = Set(state.servers.map(\.id))
+        if let error = Self.validate(
+            serverId: serverId,
+            isEditing: isEditing,
+            existingServerIds: existingIds,
+            transportMode: transportMode,
+            command: command,
+            serverUrl: serverUrl
+        ) {
+            validationError = error
+            return
         }
 
-        let name = displayName.trimmingCharacters(in: .whitespaces).isEmpty ? cleanId : displayName
-        let updatedDef = MCPServerDefinition(id: cleanId, name: name, category: selectedCategory, config: newConfig)
+        let trimmedId = serverId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalId = isEditing ? (server?.id ?? trimmedId) : trimmedId.lowercased()
+        let wasGlobal = initialWasGlobal
+        let shouldEnableGlobally = activateGlobally
+
+        validationError = nil
+        isSaving = true
+
+        let newConfig = Self.buildConfig(
+            existingConfig: server?.config,
+            transportMode: transportMode,
+            command: command,
+            argsText: argsText,
+            envPairs: envPairs,
+            serverUrl: serverUrl,
+            headerPairs: headerPairs
+        )
+
+        let trimmedName = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = trimmedName.isEmpty ? finalId : trimmedName
+        let updatedDef = MCPServerDefinition(id: finalId, name: name, category: selectedCategory, config: newConfig)
 
         Task {
-            await state.saveServer(updatedDef, enableGlobally: activateGlobally)
+            await state.saveServer(updatedDef, enableGlobally: shouldEnableGlobally)
             await MainActor.run {
+                if isEditing && wasGlobal && !shouldEnableGlobally && state.globalServerIds.contains(finalId) {
+                    state.toggleGlobalServer(id: finalId)
+                }
                 isSaving = false
                 dismiss()
             }

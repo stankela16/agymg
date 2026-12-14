@@ -28,6 +28,36 @@ public struct HealthAndActivityView: View {
         state.contextSummary(for: selectedContextProject)
     }
 
+    private var hasScannedSessions: Bool {
+        state.contextUsage.scannedSessionsCount > 0
+    }
+
+    /// Global-wide dormancy summary across ALL workspaces (never scoped to a single project).
+    public static func globalDormancySummary(for state: AppState) -> WorkspaceContextSummary {
+        state.contextUsage.summary(
+            for: nil,
+            globalServerIds: state.globalServerIds,
+            globalSkillIds: state.globalSkillIds,
+            globalPluginIds: state.globalPluginIds
+        )
+    }
+
+    /// Returns the IDs of Global Core resources that have 0 calls across ALL workspaces over the
+    /// 30-day window (empty until at least 1 session has been scanned).
+    public static func globallyDormantResourceIds(
+        for state: AppState
+    ) -> (mcpIds: [String], skillIds: [String], pluginIds: [String]) {
+        guard state.contextUsage.scannedSessionsCount > 0 else {
+            return ([], [], [])
+        }
+        let globalSummary = globalDormancySummary(for: state)
+        return (
+            globalSummary.dormantGlobalMCPIds,
+            globalSummary.dormantGlobalSkillIds,
+            globalSummary.dormantGlobalPluginIds
+        )
+    }
+
     private var fixableGuardrails: [GuardrailIssue] {
         state.guardrailIssues.filter { $0.fixKind != nil }
     }
@@ -278,9 +308,13 @@ public struct HealthAndActivityView: View {
             }
         }()
 
-        let dormantGlobalCount = summary.dormantGlobalMCPIds.count
-            + summary.dormantGlobalSkillIds.count
-            + summary.dormantGlobalPluginIds.count
+        let scanned = hasScannedSessions
+        let globalDormant = Self.globallyDormantResourceIds(for: state)
+        let dormantGlobalCount = globalDormant.mcpIds.count
+            + globalDormant.skillIds.count
+            + globalDormant.pluginIds.count
+        let visibleTotalDormant = scanned ? summary.totalDormantCount : 0
+        let visibleProjectDormant = scanned ? summary.dormantProjectTotalCount : 0
 
         return VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
             HStack(spacing: DesignTokens.Spacing.xs) {
@@ -385,14 +419,16 @@ public struct HealthAndActivityView: View {
 
                     dietMetricTile(
                         title: "Dormant (30d)",
-                        value: "\(summary.totalDormantCount)",
-                        detail: "0 calls across \(state.contextUsage.scannedSessionsCount) sessions",
-                        accent: summary.totalDormantCount > 0 ? DesignTokens.Colors.statusWarning : nil
+                        value: scanned ? "\(visibleTotalDormant)" : "—",
+                        detail: scanned
+                            ? "0 calls across \(state.contextUsage.scannedSessionsCount) sessions"
+                            : "Waiting for session usage scan (0 sessions indexed)",
+                        accent: visibleTotalDormant > 0 ? DesignTokens.Colors.statusWarning : nil
                     )
                 }
 
-                // 1-Click Dormant Pruning Actions
-                if summary.totalDormantCount > 0 {
+                // 1-Click Dormant Pruning Actions (guarded on scannedSessionsCount > 0)
+                if scanned && (visibleProjectDormant > 0 || dormantGlobalCount > 0 || visibleTotalDormant > 0) {
                     Divider()
                     HStack(spacing: DesignTokens.Spacing.xs) {
                         Text("Dormant breakdown: \(summary.dormantGlobalMCPIds.count + summary.dormantProjectMCPIds.count) MCP · \(summary.dormantGlobalSkillIds.count + summary.dormantProjectSkillIds.count) Skills · \(summary.dormantGlobalPluginIds.count + summary.dormantProjectPluginIds.count) Plugins")
@@ -402,11 +438,11 @@ public struct HealthAndActivityView: View {
 
                         Spacer()
 
-                        if let project = selectedContextProject, summary.dormantProjectTotalCount > 0 {
+                        if let project = selectedContextProject, visibleProjectDormant > 0 {
                             Button {
                                 state.disableDormantProjectResources(projectId: project.id)
                             } label: {
-                                Label("Disable Project Dormant (\(summary.dormantProjectTotalCount))", systemImage: "wand.and.stars")
+                                Label("Disable Project Dormant (\(visibleProjectDormant))", systemImage: "wand.and.stars")
                                     .font(DesignTokens.Typography.metaMedium)
                             }
                             .buttonStyle(.borderedProminent)
@@ -416,14 +452,14 @@ public struct HealthAndActivityView: View {
 
                         if dormantGlobalCount > 0 {
                             Button {
-                                disableDormantGlobalResources(summary: summary)
+                                disableDormantGlobalResources()
                             } label: {
                                 Label("Disable Global Dormant (\(dormantGlobalCount))", systemImage: "minus.circle")
                                     .font(DesignTokens.Typography.metaMedium)
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
-                            .help("Remove unused Global Core resources (0 calls in 30d)")
+                            .help("Remove Global Core resources with 0 calls across all workspaces in 30d")
                         }
                     }
                 }
@@ -453,15 +489,36 @@ public struct HealthAndActivityView: View {
         .clipShape(RoundedRectangle(cornerRadius: DesignTokens.CornerRadius.pillRadius, style: .continuous))
     }
 
-    private func disableDormantGlobalResources(summary: WorkspaceContextSummary) {
-        for mcpId in summary.dormantGlobalMCPIds where state.globalServerIds.contains(mcpId) {
+    private func disableDormantGlobalResources() {
+        let dormant = Self.globallyDormantResourceIds(for: state)
+        var disabledCount = 0
+        var touchedMCP = false
+
+        for mcpId in dormant.mcpIds where state.globalServerIds.contains(mcpId) {
             state.toggleGlobalServer(id: mcpId)
+            disabledCount += 1
+            touchedMCP = true
         }
-        for skillId in summary.dormantGlobalSkillIds where state.globalSkillIds.contains(skillId) {
+        for skillId in dormant.skillIds where state.globalSkillIds.contains(skillId) {
             state.toggleGlobalSkill(id: skillId)
+            disabledCount += 1
         }
-        for pluginId in summary.dormantGlobalPluginIds where state.globalPluginIds.contains(pluginId) {
+        for pluginId in dormant.pluginIds where state.globalPluginIds.contains(pluginId) {
+            if state.plugins.first(where: { $0.id == pluginId })?.hasMCP == true {
+                touchedMCP = true
+            }
             state.toggleGlobalPlugin(id: pluginId)
+            disabledCount += 1
+        }
+
+        if disabledCount > 0 {
+            state.showPopoverFeedback(
+                message: "Disabled \(disabledCount) dormant global resource\(disabledCount == 1 ? "" : "s")",
+                detail: touchedMCP
+                    ? "Removed unused Global Core tools · start a new chat for MCP changes"
+                    : "Removed unused Global Core tools (0 calls across all workspaces in 30d)",
+                requiresChatReload: touchedMCP
+            )
         }
     }
 

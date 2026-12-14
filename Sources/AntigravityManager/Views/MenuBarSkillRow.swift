@@ -507,15 +507,11 @@ public struct MenuBarPluginRow: View {
     }
 
     private var resolvedPluginCalls30d: Int {
-        let stats = state.contextUsage.pluginStats(for: plugin.id)
-        var calls = projectId.map { stats.calls(inProject: $0) } ?? stats.totalCalls30d
-        if calls == 0 {
-            for mcpId in state.contextUsage.bundledMCPIds(forPlugin: plugin.id) {
-                let sStats = state.contextUsage.mcpStats(for: mcpId)
-                calls += projectId.map { sStats.calls(inProject: $0) } ?? sStats.totalCalls30d
-            }
-        }
-        return calls
+        PluginUsageHelper.calls30d(
+            for: plugin.id,
+            projectId: projectId,
+            in: state.contextUsage
+        )
     }
 
     @ViewBuilder
@@ -600,13 +596,13 @@ public struct MenuBarPluginRow: View {
                     state.navigationSelection = .libraryPlugins
                     WindowRouter.triggerOpen()
                 } label: {
-                    Label("Edit", systemImage: "pencil")
+                    Label("View in Library", systemImage: "macwindow")
                         .font(DesignTokens.Typography.metaMedium)
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-                .help("Open \(plugin.name) in Control Center")
-                .accessibilityLabel("Edit \(plugin.name)")
+                .help("View \(plugin.name) in Control Center Library")
+                .accessibilityLabel("View \(plugin.name) in Library")
 
                 Button {
                     NSWorkspace.shared.selectFile(plugin.path, inFileViewerRootedAtPath: "")
