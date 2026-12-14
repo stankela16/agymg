@@ -2,7 +2,7 @@ class Agymg < Formula
   desc "Share MCP servers, skills, and plugins across Claude Code and Antigravity"
   homepage "https://github.com/stankela16/agymg"
   url "https://github.com/stankela16/agymg/archive/refs/tags/v2.0.0.tar.gz"
-  sha256 "fc44b9b697b0b8ed423c6a006480504804017977cd8b0b00c16d94f915ff6b27"
+  sha256 "6070a60b0aac8ea9d76c0b7b79b45fd71e34134ba15750559b2fb7a68d32251f"
   license "MIT"
   head "https://github.com/stankela16/agymg.git", branch: "main"
 
