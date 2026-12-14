@@ -13,18 +13,21 @@ public enum JSONValue: Codable, Sendable, Equatable {
         switch any {
         case let str as String:
             self = .string(str)
-        case let int as Int:
-            self = .int(int)
         case let num as NSNumber:
             if CFBooleanGetTypeID() == CFGetTypeID(num) {
                 self = .bool(num.boolValue)
-            } else if num.stringValue.contains(".") {
-                self = .double(num.doubleValue)
             } else {
-                self = .int(num.intValue)
+                let objCType = String(cString: num.objCType)
+                if objCType == "f" || objCType == "d" || num.stringValue.contains(".") {
+                    self = .double(num.doubleValue)
+                } else {
+                    self = .int(num.intValue)
+                }
             }
         case let bool as Bool:
             self = .bool(bool)
+        case let int as Int:
+            self = .int(int)
         case let dbl as Double:
             self = .double(dbl)
         case let dict as [String: Any]:

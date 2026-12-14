@@ -3,11 +3,14 @@ import Darwin
 
 public enum SyncEngineError: LocalizedError, Sendable {
     case partialFailure([String])
+    case unreadableOrCorruptConfig(path: String, reason: String)
 
     public var errorDescription: String? {
         switch self {
         case .partialFailure(let errors):
             return errors.joined(separator: "; ")
+        case .unreadableOrCorruptConfig(let path, let reason):
+            return "Refused to overwrite unreadable or malformed JSON config at \(path): \(reason)"
         }
     }
 }
@@ -22,6 +25,54 @@ public actor SyncEngine {
     internal func recordSyncError(_ message: String) {
         lastSyncErrors.append(message)
         PersistentLogger.shared.error(message, category: "sync")
+    }
+
+    /// Reads an existing JSON object file strictly.
+    /// - Returns `[:]` ONLY when the file does not exist on disk.
+    /// - Throws if an existing file cannot be read, cannot be parsed as JSON, or is not a JSON object,
+    ///   preventing silent overwrites that would wipe unrelated user keys.
+    nonisolated internal static func loadExistingJSONDictionary(at url: URL) throws -> [String: Any] {
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            return [:]
+        }
+        let existingData: Data
+        do {
+            existingData = try Data(contentsOf: url)
+        } catch {
+            throw SyncEngineError.unreadableOrCorruptConfig(path: url.path, reason: error.localizedDescription)
+        }
+        let parsed: Any
+        do {
+            parsed = try JSONSerialization.jsonObject(with: existingData)
+        } catch {
+            throw SyncEngineError.unreadableOrCorruptConfig(path: url.path, reason: error.localizedDescription)
+        }
+        guard let dict = parsed as? [String: Any] else {
+            throw SyncEngineError.unreadableOrCorruptConfig(path: url.path, reason: "Expected a top-level JSON object")
+        }
+        return dict
+    }
+
+    /// Preserves raw bytes of a malformed config file to `<name>.corrupt-<timestamp>` (0600),
+    /// deduplicating against existing `.corrupt-*` siblings with identical bytes.
+    nonisolated internal static func preserveCorruptConfigBackup(rawData: Data, originalURL: URL) {
+        let fm = FileManager.default
+        let canonical = originalURL.resolvingSymlinksInPath()
+        let parentDir = canonical.deletingLastPathComponent()
+        let prefix = "\(canonical.lastPathComponent).corrupt-"
+        if let siblings = try? fm.contentsOfDirectory(at: parentDir, includingPropertiesForKeys: nil) {
+            for existing in siblings where existing.lastPathComponent.hasPrefix(prefix) {
+                if let existingData = try? Data(contentsOf: existing), existingData == rawData {
+                    return
+                }
+            }
+        }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "yyyyMMdd-HHmmss-SSS"
+        let backupURL = parentDir.appendingPathComponent("\(prefix)\(formatter.string(from: Date()))")
+        try? PathConstants.writeSecureData(rawData, to: backupURL, permissions: 0o600)
     }
 
     public func syncAll(
@@ -235,9 +286,18 @@ public actor SyncEngine {
 
         try FileLock.withFileLock(at: canonicalGlobalFile) {
             var rootDict: [String: Any] = [:]
-            if let existingData = try? Data(contentsOf: canonicalGlobalFile),
-               let existingJSON = try? JSONSerialization.jsonObject(with: existingData) as? [String: Any] {
-                rootDict = existingJSON
+            if fm.fileExists(atPath: canonicalGlobalFile.path) {
+                let existingData = try Data(contentsOf: canonicalGlobalFile)
+                if let parsed = try? JSONSerialization.jsonObject(with: existingData) as? [String: Any] {
+                    rootDict = parsed
+                } else {
+                    // Preserve raw malformed bytes before recovering Antigravity's MCP-only config file.
+                    Self.preserveCorruptConfigBackup(rawData: existingData, originalURL: canonicalGlobalFile)
+                    PersistentLogger.shared.warning(
+                        "Preserved corrupt \(canonicalGlobalFile.lastPathComponent) backup before recovering mcpServers",
+                        category: "sync"
+                    )
+                }
             }
 
             rootDict["mcpServers"] = mcpServersDict
@@ -312,12 +372,17 @@ public actor SyncEngine {
                             try fm.createSymbolicLink(at: targetURL, withDestinationURL: sourceURL)
                         }
                     }
-                    // If ~/.agents/skills/<id> has a stale Vault symlink, keep it aligned
-                    if isSymlink(at: agentsTargetURL),
-                       Self.isSymlinkPointingToVault(agentsTargetURL),
-                       (try? fm.destinationOfSymbolicLink(atPath: agentsTargetURL.path)) != sourceURL.path,
-                       fm.fileExists(atPath: sourceURL.path) {
-                        try fm.removeItem(at: agentsTargetURL)
+                    // Keep universal ~/.agents/skills/<id> symlinked and aligned (never overwrite user non-Vault symlinks or physical dirs)
+                    if isSymlink(at: agentsTargetURL) {
+                        if Self.isSymlinkPointingToVault(agentsTargetURL),
+                           (try? fm.destinationOfSymbolicLink(atPath: agentsTargetURL.path)) != sourceURL.path,
+                           fm.fileExists(atPath: sourceURL.path) {
+                            try fm.removeItem(at: agentsTargetURL)
+                            try fm.createSymbolicLink(at: agentsTargetURL, withDestinationURL: sourceURL)
+                        }
+                    } else if !fm.fileExists(atPath: agentsTargetURL.path),
+                              fm.fileExists(atPath: sourceURL.path) {
+                        try fm.createDirectory(at: agentsGlobalSkillsDir, withIntermediateDirectories: true)
                         try fm.createSymbolicLink(at: agentsTargetURL, withDestinationURL: sourceURL)
                     }
                 } catch {
@@ -460,17 +525,13 @@ public actor SyncEngine {
                 }
             } else {
                 do {
-                    if isSymlink(at: targetURL) {
-                        try fm.removeItem(at: targetURL)
-                    } else if fm.fileExists(atPath: targetURL.path) && !fm.fileExists(atPath: vaultPluginURL.path) {
-                        try fm.createDirectory(at: vaultPluginsDir, withIntermediateDirectories: true)
-                        if marketplacePluginIds.contains(plugin.id) {
-                            // Never move or remove Marketplace-managed plugin directories out of Antigravity.
-                            try fm.copyItem(at: targetURL, to: vaultPluginURL)
-                        } else {
-                            try fm.moveItem(at: targetURL, to: vaultPluginURL)
-                        }
-                    }
+                    try disableGlobalPluginEntry(
+                        at: targetURL,
+                        pluginId: plugin.id,
+                        isMarketplace: marketplacePluginIds.contains(plugin.id),
+                        vaultPluginURL: vaultPluginURL,
+                        vaultPluginsDir: vaultPluginsDir
+                    )
                 } catch {
                     failures.append("Disable global plugin '\(plugin.id)': \(error.localizedDescription)")
                 }
@@ -500,6 +561,64 @@ public actor SyncEngine {
         if !failures.isEmpty {
             for msg in failures { recordSyncError(msg) }
             throw SyncEngineError.partialFailure(failures)
+        }
+    }
+
+    /// Safely deactivates a disabled global plugin entry:
+    /// - Vault symlinks are removed (non-Vault user symlinks are preserved).
+    /// - Marketplace plugins are never moved/removed out of `~/.gemini/config/plugins/` (only copied into Vault if absent).
+    /// - Custom (non-Marketplace) physical folders are moved into Vault if Vault lacks `<id>`, removed if identical
+    ///   to Vault, or archived to `vault/backups/disabled-plugin-conflicts/` if contents differ.
+    private func disableGlobalPluginEntry(
+        at targetURL: URL,
+        pluginId: String,
+        isMarketplace: Bool,
+        vaultPluginURL: URL,
+        vaultPluginsDir: URL
+    ) throws {
+        if isSymlink(at: targetURL) {
+            if Self.isSymlinkPointingToVault(targetURL) {
+                try fm.removeItem(at: targetURL)
+            }
+            return
+        }
+        guard fm.fileExists(atPath: targetURL.path) else { return }
+
+        if isMarketplace {
+            // Never move or remove Marketplace-managed plugin directories out of Antigravity.
+            if !fm.fileExists(atPath: vaultPluginURL.path) {
+                try fm.createDirectory(at: vaultPluginsDir, withIntermediateDirectories: true)
+                try fm.copyItem(at: targetURL, to: vaultPluginURL)
+            }
+            return
+        }
+
+        if !fm.fileExists(atPath: vaultPluginURL.path) {
+            try fm.createDirectory(at: vaultPluginsDir, withIntermediateDirectories: true)
+            try fm.moveItem(at: targetURL, to: vaultPluginURL)
+            return
+        }
+
+        let targetFP = Self.computeDirectoryFingerprint(at: targetURL)
+        let vaultFP = Self.computeDirectoryFingerprint(at: vaultPluginURL)
+        if targetFP == vaultFP {
+            try fm.removeItem(at: targetURL)
+            PersistentLogger.shared.info("Removed duplicate physical global plugin '\(pluginId)' on disable", category: "sync")
+        } else {
+            let conflictDir = PathConstants.vaultBackupsDirectory
+                .appendingPathComponent("disabled-plugin-conflicts", isDirectory: true)
+            try fm.createDirectory(at: conflictDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            _ = Darwin.chmod(conflictDir.path, 0o700)
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.timeZone = TimeZone(secondsFromGMT: 0)
+            formatter.dateFormat = "yyyyMMdd-HHmmss-SSS"
+            let backupDest = conflictDir.appendingPathComponent("\(pluginId)_\(formatter.string(from: Date()))")
+            try fm.moveItem(at: targetURL, to: backupDest)
+            PersistentLogger.shared.info(
+                "Archived differing physical global plugin '\(pluginId)' to \(backupDest.lastPathComponent) on disable",
+                category: "sync"
+            )
         }
     }
 
@@ -785,18 +904,18 @@ public actor SyncEngine {
 
         for configFile in PathConstants.allClaudeConfigFiles {
             let claudeConfigURL = configFile.resolvingSymlinksInPath()
-            try FileLock.withFileLock(at: claudeConfigURL) {
-                var rootDict: [String: Any] = [:]
-                if let existingData = try? Data(contentsOf: claudeConfigURL),
-                   let existingJSON = try? JSONSerialization.jsonObject(with: existingData) as? [String: Any] {
-                    rootDict = existingJSON
-                }
+            let writtenData: Data? = try FileLock.withFileLock(at: claudeConfigURL) {
+                var rootDict = try Self.loadExistingJSONDictionary(at: claudeConfigURL)
 
                 // Claude Code writes this file constantly, so touch it only when there is a real change.
-                guard (rootDict["mcpServers"] as? NSDictionary) != (claudeServers as NSDictionary) else { return }
+                guard (rootDict["mcpServers"] as? NSDictionary) != (claudeServers as NSDictionary) else { return nil }
                 rootDict["mcpServers"] = claudeServers
                 let data = try JSONSerialization.data(withJSONObject: rootDict, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
                 try PathConstants.writeSecureData(data, to: claudeConfigURL, permissions: 0o600, preserveExistingPermissions: true)
+                return data
+            }
+            if let writtenData {
+                VaultService.recordClaudeMCPBaseline(for: claudeConfigURL, jsonData: writtenData)
             }
         }
     }
@@ -911,9 +1030,10 @@ public actor SyncEngine {
                 : URL(fileURLWithPath: plugin.path)
 
             // 1. Plugin bundled skills -> ~/.claude/skills/ (never overwrite real non-symlink directories)
+            // Omit .skipsHiddenFiles so macOS UF_HIDDEN folders are not dropped; filter dot-prefixed entries explicitly.
             let pluginSkillsDir = sourcePluginURL.appendingPathComponent("skills", isDirectory: true)
-            if let subSkills = try? fm.contentsOfDirectory(at: pluginSkillsDir, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) {
-                for subSkillURL in subSkills {
+            if let subSkills = try? fm.contentsOfDirectory(at: pluginSkillsDir, includingPropertiesForKeys: [.isDirectoryKey], options: []) {
+                for subSkillURL in subSkills where !subSkillURL.lastPathComponent.hasPrefix(".") {
                     let subSkillId = subSkillURL.lastPathComponent
                     guard PathConstants.isSafeResourceId(subSkillId), subSkillId != "synced" else { continue }
                     let targetURL = claudeSkillsDir.appendingPathComponent(subSkillId)
@@ -961,12 +1081,8 @@ public actor SyncEngine {
             for configFile in PathConstants.allClaudeConfigFiles {
                 let claudeConfigURL = configFile.resolvingSymlinksInPath()
                 do {
-                    try FileLock.withFileLock(at: claudeConfigURL) {
-                        var rootDict: [String: Any] = [:]
-                        if let existingData = try? Data(contentsOf: claudeConfigURL),
-                           let existingJSON = try? JSONSerialization.jsonObject(with: existingData) as? [String: Any] {
-                            rootDict = existingJSON
-                        }
+                    let writtenData: Data? = try FileLock.withFileLock(at: claudeConfigURL) {
+                        var rootDict = try Self.loadExistingJSONDictionary(at: claudeConfigURL)
                         var claudeServers = (rootDict["mcpServers"] as? [String: Any]) ?? [:]
                         for removedId in serverIdsToRemove {
                             claudeServers.removeValue(forKey: removedId)
@@ -974,10 +1090,14 @@ public actor SyncEngine {
                         for (serverId, converted) in pluginResult.servers {
                             claudeServers[serverId] = converted
                         }
-                        guard (rootDict["mcpServers"] as? NSDictionary) != (claudeServers as NSDictionary) else { return }
+                        guard (rootDict["mcpServers"] as? NSDictionary) != (claudeServers as NSDictionary) else { return nil }
                         rootDict["mcpServers"] = claudeServers
                         let data = try JSONSerialization.data(withJSONObject: rootDict, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
                         try PathConstants.writeSecureData(data, to: claudeConfigURL, permissions: 0o600, preserveExistingPermissions: true)
+                        return data
+                    }
+                    if let writtenData {
+                        VaultService.recordClaudeMCPBaseline(for: claudeConfigURL, jsonData: writtenData)
                     }
                 } catch {
                     failures.append("Update Claude config \(claudeConfigURL.lastPathComponent) for plugins: \(error.localizedDescription)")

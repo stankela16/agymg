@@ -108,9 +108,18 @@ public struct ProjectScannerService: Sendable {
             let projectURL = URL(fileURLWithPath: projectPath)
             let pluginsDir = projectURL.appendingPathComponent(".agents/plugins", isDirectory: true)
             var pluginBundledMCPIds: Set<String> = []
-            if let pluginFolders = try? fm.contentsOfDirectory(at: pluginsDir, includingPropertiesForKeys: nil) {
+            if let pluginFolders = try? fm.contentsOfDirectory(
+                at: pluginsDir,
+                includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+                options: []
+            ) {
                 for pluginFolder in pluginFolders where !pluginFolder.lastPathComponent.hasPrefix(".") {
                     let pluginName = pluginFolder.lastPathComponent
+                    guard PathConstants.isSafeResourceId(pluginName) else { continue }
+                    var isDir: ObjCBool = false
+                    guard fm.fileExists(atPath: pluginFolder.path, isDirectory: &isDir), isDir.boolValue else {
+                        continue
+                    }
                     if pluginName == "agy-manager" {
                         let mcpFile = pluginFolder.appendingPathComponent("mcp_config.json")
                         if let data = try? Data(contentsOf: mcpFile),
@@ -121,12 +130,23 @@ public struct ProjectScannerService: Sendable {
                             }
                         }
                     } else {
-                        discovered[i].enabledPluginIds.insert(pluginName)
                         pluginBundledMCPIds.formUnion(PluginScannerService.bundledMCPServerIds(inPluginDirectory: pluginFolder))
+                        let isSymlink = (try? fm.destinationOfSymbolicLink(atPath: pluginFolder.path)) != nil
+                            || (try? pluginFolder.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == true
+                        let isValidPluginBundle = fm.fileExists(atPath: pluginFolder.appendingPathComponent("plugin.json").path)
+                            || fm.fileExists(atPath: pluginFolder.appendingPathComponent(".antigravity-plugin/plugin.json").path)
+                            || fm.fileExists(atPath: pluginFolder.appendingPathComponent(".gemini-plugin/plugin.json").path)
+                            || fm.fileExists(atPath: pluginFolder.appendingPathComponent("gemini-extension.json").path)
+                            || fm.fileExists(atPath: pluginFolder.appendingPathComponent("mcp_config.json").path)
+                            || fm.fileExists(atPath: pluginFolder.appendingPathComponent("skills").path)
+                            || PluginScannerService.hasAntigravity240RuntimeFiles(in: pluginFolder, fileManager: fm)
+                        if isSymlink || SyncEngine.isManagedCopy(at: pluginFolder) || isValidPluginBundle {
+                            discovered[i].enabledPluginIds.insert(pluginName)
+                        }
                     }
                 }
             }
-            discovered[i].enabledPluginIds.formUnion(SyncEngine.readManifestPluginIds(at: projectURL))
+            discovered[i].enabledPluginIds.formUnion(SyncEngine.readVaultManifestPluginIds(at: projectURL))
             for pluginId in discovered[i].enabledPluginIds where PathConstants.isSafeResourceId(pluginId) {
                 let vaultPluginDir = PathConstants.vaultPluginsDirectory.appendingPathComponent(pluginId, isDirectory: true)
                 pluginBundledMCPIds.formUnion(PluginScannerService.bundledMCPServerIds(inPluginDirectory: vaultPluginDir))
@@ -163,7 +183,7 @@ public struct ProjectScannerService: Sendable {
                     }
                 }
             }
-            discovered[i].enabledSkillIds.formUnion(SyncEngine.readManifestSkillIds(at: projectURL))
+            discovered[i].enabledSkillIds.formUnion(SyncEngine.readVaultManifestSkillIds(at: projectURL))
         }
 
         return discovered.sorted(by: ProjectProfile.persistedSortComparator)

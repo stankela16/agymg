@@ -69,17 +69,25 @@ public final class VaultFileWatcher: @unchecked Sendable {
         let entries: [String: FileStamp]
     }
 
+    private static let maxChildSourcesPerTarget = 128
+    private static let rearmRetryDelays: [TimeInterval] = [0.05, 0.15, 0.4]
+
     private let queue = DispatchQueue(label: "com.nikolastanojevic.agymg.vault-file-watcher", qos: .utility)
+    private let queueKey = DispatchSpecificKey<UInt8>()
     private let explicitTargets: [WatchTarget]?
     private let debounceInterval: TimeInterval
 
     private var configuredTargets: [WatchTarget] = []
     private var activeSources: [WatchTarget: ActiveSource] = [:]
+    private var activeChildSources: [WatchTarget: [String: ActiveSource]] = [:]
+    private var parentFallbackSources: [WatchTarget: ActiveSource] = [:]
+    private var pendingRearmItems: [WatchTarget: DispatchWorkItem] = [:]
     private var lastFingerprints: [WatchTarget: TargetFingerprint] = [:]
     private var pendingDebounceItems: [WatchedLocationKind: DispatchWorkItem] = [:]
     private var continuations: [UUID: AsyncStream<WatchedEvent>.Continuation] = [:]
     private var onEventHandler: (@Sendable (WatchedEvent) -> Void)?
     private var running = false
+    private var runGeneration: UInt64 = 0
 
     public init(
         targets: [WatchTarget]? = nil,
@@ -87,6 +95,7 @@ public final class VaultFileWatcher: @unchecked Sendable {
     ) {
         self.explicitTargets = targets
         self.debounceInterval = max(0.01, debounceInterval)
+        self.queue.setSpecific(key: queueKey, value: 1)
     }
 
     deinit {
@@ -94,7 +103,10 @@ public final class VaultFileWatcher: @unchecked Sendable {
     }
 
     public var isRunning: Bool {
-        queue.sync { running }
+        if DispatchQueue.getSpecific(key: queueKey) != nil {
+            return running
+        }
+        return queue.sync { running }
     }
 
     public static func defaultTargets() -> [WatchTarget] {
@@ -151,51 +163,101 @@ public final class VaultFileWatcher: @unchecked Sendable {
             return
         }
 
-        queue.sync {
+        let startBlock = {
             if let onEvent {
                 self.onEventHandler = onEvent
             }
             guard !self.running else { return }
             self.running = true
+            self.runGeneration &+= 1
 
-            let targets = self.explicitTargets ?? Self.defaultTargets()
+            let rawTargets = self.explicitTargets ?? Self.defaultTargets()
+            var seenTargets: Set<WatchTarget> = []
+            let targets = rawTargets.filter { seenTargets.insert($0).inserted }
             self.configuredTargets = targets
             self.lastFingerprints.removeAll()
             for target in targets {
-                self.installSourceIfPresent(for: target)
+                self.lastFingerprints[target] = Self.computeFingerprint(for: target)
+                if !self.installSourceIfPresent(for: target) {
+                    self.installParentFallback(for: target)
+                }
             }
+        }
+
+        if DispatchQueue.getSpecific(key: queueKey) != nil {
+            startBlock()
+        } else {
+            queue.sync(execute: startBlock)
         }
     }
 
     /// Stops all filesystem watchers and releases all open file descriptors.
     public func stop() {
-        queue.sync {
-            self.running = false
-            for (_, item) in self.pendingDebounceItems {
-                item.cancel()
-            }
-            self.pendingDebounceItems.removeAll()
-
-            for (_, active) in self.activeSources {
-                active.source.cancel()
-            }
-            self.activeSources.removeAll()
-            self.configuredTargets.removeAll()
-            self.lastFingerprints.removeAll()
-
-            let currentContinuations = self.continuations.values
-            self.continuations.removeAll()
-            for cont in currentContinuations {
-                cont.finish()
+        if DispatchQueue.getSpecific(key: queueKey) != nil {
+            stopLocked()
+        } else {
+            queue.sync {
+                self.stopLocked()
             }
         }
     }
 
-    private func installSourceIfPresent(for target: WatchTarget) {
-        guard running else { return }
+    private func stopLocked() {
+        running = false
+        runGeneration &+= 1
+
+        for (_, item) in pendingDebounceItems {
+            item.cancel()
+        }
+        pendingDebounceItems.removeAll()
+
+        for (_, item) in pendingRearmItems {
+            item.cancel()
+        }
+        pendingRearmItems.removeAll()
+
+        for (_, active) in activeSources {
+            active.source.cancel()
+        }
+        activeSources.removeAll()
+
+        for (_, children) in activeChildSources {
+            for (_, child) in children {
+                child.source.cancel()
+            }
+        }
+        activeChildSources.removeAll()
+
+        for (_, fallback) in parentFallbackSources {
+            fallback.source.cancel()
+        }
+        parentFallbackSources.removeAll()
+
+        configuredTargets.removeAll()
+        lastFingerprints.removeAll()
+
+        let currentContinuations = continuations.values
+        continuations.removeAll()
+        for cont in currentContinuations {
+            cont.finish()
+        }
+    }
+
+    @discardableResult
+    private func installSourceIfPresent(for target: WatchTarget) -> Bool {
+        guard running else { return false }
         let fm = FileManager.default
         let resolvedURL = target.url.resolvingSymlinksInPath()
-        guard fm.fileExists(atPath: resolvedURL.path) else { return }
+        guard fm.fileExists(atPath: resolvedURL.path) else { return false }
+
+        // Cancel any previous source or fallback before installing so no DispatchSource/FD can leak.
+        if let existing = activeSources.removeValue(forKey: target) {
+            existing.source.cancel()
+        }
+        if let fallback = parentFallbackSources.removeValue(forKey: target) {
+            fallback.source.cancel()
+        }
+        pendingRearmItems.removeValue(forKey: target)?.cancel()
 
         // Capture baseline fingerprint once so atomic re-arms keep the pre-change baseline for delta detection.
         if lastFingerprints[target] == nil {
@@ -203,9 +265,10 @@ public final class VaultFileWatcher: @unchecked Sendable {
         }
 
         let fd = Darwin.open(resolvedURL.path, O_EVTONLY)
-        guard fd >= 0 else { return }
+        guard fd >= 0 else { return false }
 
         let mask: DispatchSource.FileSystemEvent = [.write, .rename, .delete, .extend]
+        let gen = runGeneration
 
         let source = DispatchSource.makeFileSystemObjectSource(
             fileDescriptor: fd,
@@ -214,13 +277,15 @@ public final class VaultFileWatcher: @unchecked Sendable {
         )
 
         source.setEventHandler { [weak self] in
-            guard let self, self.running else { return }
+            guard let self, self.running, self.runGeneration == gen else { return }
             let flags = source.data
             self.scheduleDebouncedEvent(for: target)
 
             // Atomic renames replace the inode of a watched file (e.g. ~/.claude.json); re-arm the FD on the new inode.
             if flags.contains(.delete) || flags.contains(.rename) {
-                self.rearmSource(for: target)
+                self.rearmSource(for: target, attempt: 0)
+            } else if !target.isFile {
+                self.reconcileChildSources(for: target)
             }
         }
 
@@ -230,22 +295,204 @@ public final class VaultFileWatcher: @unchecked Sendable {
 
         activeSources[target] = ActiveSource(target: target, source: source, fd: fd)
         source.resume()
+
+        if !target.isFile {
+            reconcileChildSources(for: target)
+        }
+        return true
     }
 
-    private func rearmSource(for target: WatchTarget) {
+    private func cancelChildSources(for target: WatchTarget) {
+        if let children = activeChildSources.removeValue(forKey: target) {
+            for (_, child) in children {
+                child.source.cancel()
+            }
+        }
+    }
+
+    /// Watches child files inside directory targets directly so in-place writes (`O_TRUNC` / `write()`)
+    /// trigger `EVFILT_VNODE` events even though parent directory entries do not change.
+    private func reconcileChildSources(for target: WatchTarget) {
+        guard running, !target.isFile else { return }
+        let fm = FileManager.default
+        let resolvedDir = target.url.resolvingSymlinksInPath()
+        var desiredPaths: [String] = []
+
+        if let watchedFiles = target.watchedFiles {
+            for filename in watchedFiles {
+                let path = resolvedDir.appendingPathComponent(filename).resolvingSymlinksInPath().path
+                var st = Darwin.stat()
+                if stat(path, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG {
+                    desiredPaths.append(path)
+                }
+            }
+        } else if let names = try? fm.contentsOfDirectory(atPath: resolvedDir.path) {
+            for name in names.sorted() where !Self.isIgnoredEntryName(name) {
+                if desiredPaths.count >= Self.maxChildSourcesPerTarget { break }
+                let childURL = resolvedDir.appendingPathComponent(name)
+                var st = Darwin.stat()
+                guard stat(childURL.path, &st) == 0 else { continue }
+                let fileType = st.st_mode & S_IFMT
+                if fileType == S_IFREG {
+                    desiredPaths.append(childURL.resolvingSymlinksInPath().path)
+                } else if fileType == S_IFDIR {
+                    for manifest in ["SKILL.md", "plugin.json", "mcp_config.json"] {
+                        if desiredPaths.count >= Self.maxChildSourcesPerTarget { break }
+                        let manifestURL = childURL.appendingPathComponent(manifest).resolvingSymlinksInPath()
+                        var mst = Darwin.stat()
+                        if stat(manifestURL.path, &mst) == 0, (mst.st_mode & S_IFMT) == S_IFREG {
+                            desiredPaths.append(manifestURL.path)
+                        }
+                    }
+                }
+            }
+        }
+
+        let desiredSet = Set(desiredPaths)
+        var current = activeChildSources[target] ?? [:]
+
+        // Cancel removed or stale-inode child watchers.
+        for (path, existing) in current {
+            var pathStat = Darwin.stat()
+            var fdStat = Darwin.stat()
+            let keep = desiredSet.contains(path)
+                && stat(path, &pathStat) == 0
+                && fstat(existing.fd, &fdStat) == 0
+                && pathStat.st_ino == fdStat.st_ino
+                && pathStat.st_dev == fdStat.st_dev
+            if !keep {
+                existing.source.cancel()
+                current.removeValue(forKey: path)
+            }
+        }
+
+        let gen = runGeneration
+        let mask: DispatchSource.FileSystemEvent = [.write, .rename, .delete, .extend]
+        for path in desiredPaths where current[path] == nil {
+            let fd = Darwin.open(path, O_EVTONLY)
+            guard fd >= 0 else { continue }
+            let source = DispatchSource.makeFileSystemObjectSource(
+                fileDescriptor: fd,
+                eventMask: mask,
+                queue: queue
+            )
+            source.setEventHandler { [weak self] in
+                guard let self, self.running, self.runGeneration == gen else { return }
+                let flags = source.data
+                self.scheduleDebouncedEvent(for: target)
+                if flags.contains(.delete) || flags.contains(.rename) {
+                    if let removed = self.activeChildSources[target]?.removeValue(forKey: path) {
+                        removed.source.cancel()
+                    }
+                    self.queue.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+                        guard let self, self.running, self.runGeneration == gen else { return }
+                        self.reconcileChildSources(for: target)
+                    }
+                }
+            }
+            source.setCancelHandler {
+                Darwin.close(fd)
+            }
+            current[path] = ActiveSource(target: target, source: source, fd: fd)
+            source.resume()
+        }
+
+        if current.isEmpty {
+            activeChildSources.removeValue(forKey: target)
+        } else {
+            activeChildSources[target] = current
+        }
+    }
+
+    /// Watches the nearest existing ancestor directory when `target` is temporarily missing
+    /// (e.g. absent at `start()` or unlinked across a >50ms replacement window) and removes itself once `target` appears.
+    private func installParentFallback(for target: WatchTarget) {
+        guard running, activeSources[target] == nil else { return }
+        let fm = FileManager.default
+        var ancestor = target.url.deletingLastPathComponent().standardizedFileURL
+        while !fm.fileExists(atPath: ancestor.path) {
+            let parent = ancestor.deletingLastPathComponent().standardizedFileURL
+            if parent.path == ancestor.path {
+                return
+            }
+            ancestor = parent
+        }
+
+        let resolvedAncestor = ancestor.resolvingSymlinksInPath()
+        if let existing = parentFallbackSources[target] {
+            var ancStat = Darwin.stat()
+            var fdStat = Darwin.stat()
+            if stat(resolvedAncestor.path, &ancStat) == 0,
+               fstat(existing.fd, &fdStat) == 0,
+               ancStat.st_ino == fdStat.st_ino,
+               ancStat.st_dev == fdStat.st_dev {
+                return
+            }
+            existing.source.cancel()
+            parentFallbackSources.removeValue(forKey: target)
+        }
+
+        let fd = Darwin.open(resolvedAncestor.path, O_EVTONLY)
+        guard fd >= 0 else { return }
+
+        let gen = runGeneration
+        let source = DispatchSource.makeFileSystemObjectSource(
+            fileDescriptor: fd,
+            eventMask: [.write, .rename, .delete],
+            queue: queue
+        )
+        source.setEventHandler { [weak self] in
+            guard let self, self.running, self.runGeneration == gen else { return }
+            if self.installSourceIfPresent(for: target) {
+                self.scheduleDebouncedEvent(for: target)
+            } else {
+                // If an intermediate directory was created (e.g. ~/.config before ~/.config/opencode), step closer.
+                self.installParentFallback(for: target)
+            }
+        }
+        source.setCancelHandler {
+            Darwin.close(fd)
+        }
+        parentFallbackSources[target] = ActiveSource(target: target, source: source, fd: fd)
+        source.resume()
+    }
+
+    private func rearmSource(for target: WatchTarget, attempt: Int = 0) {
+        guard running else { return }
         if let existing = activeSources.removeValue(forKey: target) {
             existing.source.cancel()
         }
-        queue.asyncAfter(deadline: .now() + 0.05) { [weak self] in
-            self?.installSourceIfPresent(for: target)
+        cancelChildSources(for: target)
+        pendingRearmItems.removeValue(forKey: target)?.cancel()
+
+        // Immediately arm a parent-directory fallback so late recreation (>400ms) is never missed.
+        installParentFallback(for: target)
+
+        let delayIndex = min(attempt, Self.rearmRetryDelays.count - 1)
+        let delay = Self.rearmRetryDelays[delayIndex]
+        let gen = runGeneration
+        let workItem = DispatchWorkItem { [weak self] in
+            guard let self, self.running, self.runGeneration == gen else { return }
+            self.pendingRearmItems.removeValue(forKey: target)
+            if self.installSourceIfPresent(for: target) {
+                self.scheduleDebouncedEvent(for: target)
+            } else if attempt + 1 < Self.rearmRetryDelays.count {
+                self.rearmSource(for: target, attempt: attempt + 1)
+            } else {
+                // Keep parentFallbackSources[target] active until the file/dir reappears.
+                self.installParentFallback(for: target)
+            }
         }
+        pendingRearmItems[target] = workItem
+        queue.asyncAfter(deadline: .now() + delay, execute: workItem)
     }
 
     private func scheduleDebouncedEvent(for target: WatchTarget) {
         let kind = target.kind
+        let gen = runGeneration
         pendingDebounceItems[kind]?.cancel()
         let workItem = DispatchWorkItem { [weak self] in
-            guard let self, self.running else { return }
+            guard let self, self.running, self.runGeneration == gen else { return }
             self.pendingDebounceItems.removeValue(forKey: kind)
 
             // Verify across all watched targets of this kind that at least one real watched file actually changed.

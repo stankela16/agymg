@@ -119,18 +119,25 @@ extension SyncEngine {
         guard PathConstants.isSafeResourceId(id) else { return }
         let fm = FileManager.default
 
+        func shouldPurgeSymlink(at url: URL) -> Bool {
+            guard isSymlink(at: url) else { return false }
+            // Remove Vault-pointing symlinks and dead/orphaned symlinks matching this purged ID,
+            // while preserving live user/repo-owned non-Vault symlinks.
+            return Self.isSymlinkPointingToVault(url) || !fm.fileExists(atPath: url.path)
+        }
+
         let globalSkillURL = PathConstants.globalSkillsDirectory.appendingPathComponent(id)
-        if isSymlink(at: globalSkillURL) {
+        if shouldPurgeSymlink(at: globalSkillURL) {
             try? fm.removeItem(at: globalSkillURL)
         }
 
         let claudeGlobalSkillURL = PathConstants.claudeGlobalSkillsDirectory.appendingPathComponent(id)
-        if isSymlink(at: claudeGlobalSkillURL) {
+        if shouldPurgeSymlink(at: claudeGlobalSkillURL) {
             try? fm.removeItem(at: claudeGlobalSkillURL)
         }
 
         let agentsGlobalSkillURL = PathConstants.agentsGlobalSkillsDirectory.appendingPathComponent(id)
-        if isSymlink(at: agentsGlobalSkillURL) {
+        if shouldPurgeSymlink(at: agentsGlobalSkillURL) {
             try? fm.removeItem(at: agentsGlobalSkillURL)
         }
 
@@ -138,7 +145,7 @@ extension SyncEngine {
             let projectURL = URL(fileURLWithPath: project.path)
             let projectSkillURL = projectURL.appendingPathComponent(".agents/skills/\(id)")
             var removedExcludes: Set<String> = []
-            if isSymlink(at: projectSkillURL) || Self.isManagedCopy(at: projectSkillURL) {
+            if shouldPurgeSymlink(at: projectSkillURL) || Self.isManagedCopy(at: projectSkillURL) {
                 try? fm.removeItem(at: projectSkillURL)
                 removedExcludes.insert(".agents/skills/\(id)")
             }
@@ -149,7 +156,7 @@ extension SyncEngine {
                 projectURL: projectURL
             )
             let claudeProjectSkillURL = projectURL.appendingPathComponent(".claude/skills/\(id)")
-            if isSymlink(at: claudeProjectSkillURL) {
+            if shouldPurgeSymlink(at: claudeProjectSkillURL) {
                 try? fm.removeItem(at: claudeProjectSkillURL)
                 removedExcludes.insert(".claude/skills/\(id)")
             }
@@ -171,7 +178,13 @@ extension SyncEngine {
             bundledMCPServerIds.formUnion(PluginScannerService.bundledMCPServerIds(inPluginDirectory: projPluginDir))
         }
 
+        let marketplacePluginIds = PluginScannerService.marketplaceInstalledPluginIds()
         if isSymlink(at: globalPluginURL) {
+            if Self.isSymlinkPointingToVault(globalPluginURL) || !fm.fileExists(atPath: globalPluginURL.path) {
+                try? fm.removeItem(at: globalPluginURL)
+            }
+        } else if !marketplacePluginIds.contains(id) && fm.fileExists(atPath: globalPluginURL.path) {
+            // Remove physical custom (non-Marketplace) global plugin directory so autoIngestPlugins cannot resurrect it.
             try? fm.removeItem(at: globalPluginURL)
         }
 
@@ -196,13 +209,21 @@ extension SyncEngine {
             }
         }
 
-        let vaultPluginPrefix = vaultPluginURL.standardizedFileURL.path + "/"
+        let vaultPluginStdPrefix = vaultPluginURL.standardizedFileURL.path + "/"
+        let vaultPluginResolvedPrefix = Self.resolveEvenIfMissing(vaultPluginURL) + "/"
+        func isInsidePurgedVaultPlugin(_ absDest: String) -> Bool {
+            if absDest.hasPrefix(vaultPluginStdPrefix) || absDest.hasPrefix(vaultPluginResolvedPrefix) {
+                return true
+            }
+            let resolvedDest = Self.resolveEvenIfMissing(URL(fileURLWithPath: absDest))
+            return resolvedDest.hasPrefix(vaultPluginResolvedPrefix)
+        }
 
         if let items = try? fm.contentsOfDirectory(at: PathConstants.claudeGlobalSkillsDirectory, includingPropertiesForKeys: nil) {
             for item in items where isSymlink(at: item) {
                 if let dest = try? fm.destinationOfSymbolicLink(atPath: item.path) {
                     let absDest = URL(fileURLWithPath: dest, relativeTo: item.deletingLastPathComponent()).standardizedFileURL.path
-                    if absDest.hasPrefix(vaultPluginPrefix) {
+                    if isInsidePurgedVaultPlugin(absDest) {
                         try? fm.removeItem(at: item)
                     }
                 }
@@ -213,7 +234,8 @@ extension SyncEngine {
             let projectURL = URL(fileURLWithPath: project.path)
             let projectPluginURL = projectURL.appendingPathComponent(".agents/plugins/\(id)")
             var removedExcludes: Set<String> = []
-            if isSymlink(at: projectPluginURL) || Self.isManagedCopy(at: projectPluginURL) {
+            if (isSymlink(at: projectPluginURL) && (Self.isSymlinkPointingToVault(projectPluginURL) || !fm.fileExists(atPath: projectPluginURL.path)))
+                || Self.isManagedCopy(at: projectPluginURL) {
                 try? fm.removeItem(at: projectPluginURL)
                 removedExcludes.insert(".agents/plugins/\(id)")
             }
@@ -229,7 +251,7 @@ extension SyncEngine {
                 for item in items where isSymlink(at: item) {
                     if let dest = try? fm.destinationOfSymbolicLink(atPath: item.path) {
                         let absDest = URL(fileURLWithPath: dest, relativeTo: item.deletingLastPathComponent()).standardizedFileURL.path
-                        if absDest.hasPrefix(vaultPluginPrefix) {
+                        if isInsidePurgedVaultPlugin(absDest) {
                             try? fm.removeItem(at: item)
                             removedExcludes.insert(".claude/skills/\(item.lastPathComponent)")
                         }
@@ -330,6 +352,19 @@ extension SyncEngine {
 
         for var entry in entries {
             if let includeOnly = entry["include_only"] as? [String] {
+                let rawPath = entry["path"] as? String
+                let pointsToVault: Bool
+                if let rawPath {
+                    let resolvedPath = Self.canonicalPathString(rawPath, relativeTo: projectURL)
+                    pointsToVault = Self.isPathInsideVault(resolvedPath)
+                        || (rawPath.hasPrefix("/") && Self.isPathInsideVault(rawPath))
+                } else {
+                    pointsToVault = false
+                }
+                guard pointsToVault else {
+                    updatedEntries.append(entry)
+                    continue
+                }
                 let filtered = includeOnly.filter { rawItem in
                     let trimmed = rawItem.trimmingCharacters(in: .whitespacesAndNewlines)
                     let candidate = trimmed.contains("/")
@@ -494,7 +529,10 @@ extension SyncEngine {
                 let targetDir = projURL.appendingPathComponent(relDir, isDirectory: true)
                 guard let entries = try? fm.contentsOfDirectory(at: targetDir, includingPropertiesForKeys: nil) else { continue }
                 for entry in entries {
-                    if vaultDestination(for: entry) != nil {
+                    let isManagedClaudeSkillLink = (relDir == ".claude/skills")
+                        && isSymlink(at: entry)
+                        && Self.isAgymgManagedClaudeProjectSkillSymlink(entry, in: projURL)
+                    if vaultDestination(for: entry) != nil || isManagedClaudeSkillLink {
                         if (try? fm.removeItem(at: entry)) != nil {
                             summary.removedProjectSymlinks.append(entry.path)
                             removedExcludeEntries.insert("\(relDir)/\(entry.lastPathComponent)")
@@ -577,35 +615,40 @@ extension SyncEngine {
 
         for configFile in PathConstants.allClaudeConfigFiles {
             let claudeConfigURL = configFile.resolvingSymlinksInPath()
-            guard let data = try? Data(contentsOf: claudeConfigURL),
-                  var root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                continue
-            }
-            var changed = false
-            if var globalServers = root["mcpServers"] as? [String: Any],
-               stripHelperReference(in: &globalServers) {
-                root["mcpServers"] = globalServers
-                changed = true
-            }
-            if var projectsDict = root["projects"] as? [String: Any] {
-                for (projKey, rawEntry) in projectsDict {
-                    guard var projEntry = rawEntry as? [String: Any],
-                          var projServers = projEntry["mcpServers"] as? [String: Any],
-                          stripHelperReference(in: &projServers) else {
-                        continue
-                    }
-                    projEntry["mcpServers"] = projServers
-                    projectsDict[projKey] = projEntry
+            guard fm.fileExists(atPath: claudeConfigURL.path) else { continue }
+            try? FileLock.withFileLock(at: claudeConfigURL) {
+                guard let data = try? Data(contentsOf: claudeConfigURL),
+                      var root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                    return
+                }
+                var changed = false
+                if var globalServers = root["mcpServers"] as? [String: Any],
+                   stripHelperReference(in: &globalServers) {
+                    root["mcpServers"] = globalServers
                     changed = true
                 }
-                if changed {
-                    root["projects"] = projectsDict
+                if var projectsDict = root["projects"] as? [String: Any] {
+                    var projectsChanged = false
+                    for (projKey, rawEntry) in projectsDict {
+                        guard var projEntry = rawEntry as? [String: Any],
+                              var projServers = projEntry["mcpServers"] as? [String: Any],
+                              stripHelperReference(in: &projServers) else {
+                            continue
+                        }
+                        projEntry["mcpServers"] = projServers
+                        projectsDict[projKey] = projEntry
+                        projectsChanged = true
+                    }
+                    if projectsChanged {
+                        root["projects"] = projectsDict
+                        changed = true
+                    }
                 }
-            }
-            if changed,
-               let updatedData = try? JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]) {
-                if (try? PathConstants.writeSecureData(updatedData, to: claudeConfigURL, permissions: 0o600, preserveExistingPermissions: true)) != nil {
-                    summary.cleanedClaudeConfigs.append(claudeConfigURL.path)
+                if changed,
+                   let updatedData = try? JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]) {
+                    if (try? PathConstants.writeSecureData(updatedData, to: claudeConfigURL, permissions: 0o600, preserveExistingPermissions: true)) != nil {
+                        summary.cleanedClaudeConfigs.append(claudeConfigURL.path)
+                    }
                 }
             }
         }
@@ -627,50 +670,56 @@ extension SyncEngine {
         for candidate in candidateSettingsFiles {
             let settingsFile = candidate.resolvingSymlinksInPath()
             guard seenSettingsPaths.insert(settingsFile.path).inserted,
-                  let settingsData = try? Data(contentsOf: settingsFile),
-                  var settingsRoot = try? JSONSerialization.jsonObject(with: settingsData) as? [String: Any],
-                  var hooksDict = settingsRoot["hooks"] as? [String: Any],
-                  let sessionStartList = hooksDict["SessionStart"] as? [[String: Any]] else {
+                  fm.fileExists(atPath: settingsFile.path) else {
                 continue
             }
-            var hooksModified = false
-            var filteredGroups: [[String: Any]] = []
-            for var group in sessionStartList {
-                if let innerHooks = group["hooks"] as? [[String: Any]] {
-                    let kept = innerHooks.filter { hook in
-                        let cmd = (hook["command"] as? String) ?? ""
-                        return !cmd.contains("hook-session-start")
-                    }
-                    if kept.count != innerHooks.count {
-                        hooksModified = true
-                    }
-                    if !kept.isEmpty {
-                        group["hooks"] = kept
-                        filteredGroups.append(group)
-                    }
-                } else {
-                    let directCmd = (group["command"] as? String) ?? ""
-                    if directCmd.contains("hook-session-start") {
-                        hooksModified = true
+            try? FileLock.withFileLock(at: settingsFile) {
+                guard let settingsData = try? Data(contentsOf: settingsFile),
+                      var settingsRoot = try? JSONSerialization.jsonObject(with: settingsData) as? [String: Any],
+                      var hooksDict = settingsRoot["hooks"] as? [String: Any],
+                      let sessionStartList = hooksDict["SessionStart"] as? [[String: Any]] else {
+                    return
+                }
+                var hooksModified = false
+                var filteredGroups: [[String: Any]] = []
+                for var group in sessionStartList {
+                    if let innerHooks = group["hooks"] as? [[String: Any]] {
+                        let kept = innerHooks.filter { hook in
+                            let cmd = (hook["command"] as? String) ?? ""
+                            return !cmd.contains("hook-session-start")
+                        }
+                        if kept.count != innerHooks.count {
+                            hooksModified = true
+                        }
+                        if !kept.isEmpty {
+                            group["hooks"] = kept
+                            filteredGroups.append(group)
+                        }
                     } else {
-                        filteredGroups.append(group)
+                        let directCmd = (group["command"] as? String) ?? ""
+                        if directCmd.contains("hook-session-start") {
+                            hooksModified = true
+                        } else {
+                            filteredGroups.append(group)
+                        }
                     }
                 }
-            }
-            if hooksModified {
-                if filteredGroups.isEmpty {
-                    hooksDict.removeValue(forKey: "SessionStart")
-                } else {
-                    hooksDict["SessionStart"] = filteredGroups
-                }
-                if hooksDict.isEmpty {
-                    settingsRoot.removeValue(forKey: "hooks")
-                } else {
-                    settingsRoot["hooks"] = hooksDict
-                }
-                if let updatedSettings = try? JSONSerialization.data(withJSONObject: settingsRoot, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]) {
-                    try? PathConstants.writeSecureData(updatedSettings, to: settingsFile, permissions: 0o600, preserveExistingPermissions: true)
-                    summary.cleanedClaudeHooks = true
+                if hooksModified {
+                    if filteredGroups.isEmpty {
+                        hooksDict.removeValue(forKey: "SessionStart")
+                    } else {
+                        hooksDict["SessionStart"] = filteredGroups
+                    }
+                    if hooksDict.isEmpty {
+                        settingsRoot.removeValue(forKey: "hooks")
+                    } else {
+                        settingsRoot["hooks"] = hooksDict
+                    }
+                    if let updatedSettings = try? JSONSerialization.data(withJSONObject: settingsRoot, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]) {
+                        if (try? PathConstants.writeSecureData(updatedSettings, to: settingsFile, permissions: 0o600, preserveExistingPermissions: true)) != nil {
+                            summary.cleanedClaudeHooks = true
+                        }
+                    }
                 }
             }
         }

@@ -197,9 +197,10 @@ extension SyncEngine {
         }
 
         // 2. Local project skills in <project>/.agents/skills/ (excluding agymg-managed Vault copies)
+        // Omit .skipsHiddenFiles so macOS UF_HIDDEN folders are not dropped; filter dot-prefixed entries explicitly.
         let agentsSkillsDir = projectURL.appendingPathComponent(".agents/skills", isDirectory: true)
-        if let items = try? fm.contentsOfDirectory(at: agentsSkillsDir, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
-            for item in items {
+        if let items = try? fm.contentsOfDirectory(at: agentsSkillsDir, includingPropertiesForKeys: nil, options: []) {
+            for item in items where !item.lastPathComponent.hasPrefix(".") {
                 let skillId = item.lastPathComponent
                 guard PathConstants.isSafeResourceId(skillId) else { continue }
                 guard !Self.isManagedCopy(at: item) else { continue }
@@ -216,8 +217,8 @@ extension SyncEngine {
                 ? vaultPluginURL
                 : URL(fileURLWithPath: plugin.path)
             let pluginSkillsDir = sourcePluginURL.appendingPathComponent("skills", isDirectory: true)
-            if let subSkills = try? fm.contentsOfDirectory(at: pluginSkillsDir, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
-                for subSkill in subSkills where fm.fileExists(atPath: subSkill.path) {
+            if let subSkills = try? fm.contentsOfDirectory(at: pluginSkillsDir, includingPropertiesForKeys: nil, options: []) {
+                for subSkill in subSkills where !subSkill.lastPathComponent.hasPrefix(".") && fm.fileExists(atPath: subSkill.path) {
                     let subId = subSkill.lastPathComponent
                     guard PathConstants.isSafeResourceId(subId) else { continue }
                     if desiredSkillSources[subId] == nil {
@@ -229,12 +230,14 @@ extension SyncEngine {
 
         let claudeSkillsDir = projectURL.appendingPathComponent(".claude/skills", isDirectory: true)
 
-        // Clean up ONLY stale Vault-pointing symlinks in <project>/.claude/skills/ (never delete real directories or user/repo-owned relative symlinks!)
+        // Clean up ONLY stale agymg-managed symlinks in <project>/.claude/skills/ (never delete real directories or user/repo-owned relative symlinks!)
         var removedClaudeExcludes: Set<String> = []
-        if let existingItems = try? fm.contentsOfDirectory(at: claudeSkillsDir, includingPropertiesForKeys: [.isSymbolicLinkKey], options: [.skipsHiddenFiles]) {
-            for item in existingItems {
+        if let existingItems = try? fm.contentsOfDirectory(at: claudeSkillsDir, includingPropertiesForKeys: [.isSymbolicLinkKey], options: []) {
+            for item in existingItems where !item.lastPathComponent.hasPrefix(".") {
                 let name = item.lastPathComponent
-                if desiredSkillSources[name] == nil && isSymlink(at: item) && Self.isSymlinkPointingToVault(item) {
+                if desiredSkillSources[name] == nil
+                    && isSymlink(at: item)
+                    && Self.isAgymgManagedClaudeProjectSkillSymlink(item, in: projectURL) {
                     try fm.removeItem(at: item)
                     removedClaudeExcludes.insert(".claude/skills/\(name)")
                 }
@@ -250,13 +253,14 @@ extension SyncEngine {
         for (skillId, sourceURL) in desiredSkillSources where PathConstants.isSafeResourceId(skillId) {
             let targetURL = claudeSkillsDir.appendingPathComponent(skillId)
             if isSymlink(at: targetURL) {
-                // Only retarget symlinks we own (pointing into Vault) or broken links; preserve custom user symlinks.
+                // Only retarget symlinks we own; preserve custom user/repo-owned symlinks.
                 let symlinkDest = try? fm.destinationOfSymbolicLink(atPath: targetURL.path)
-                if symlinkDest != sourceURL.path && Self.isSymlinkPointingToVault(targetURL) {
+                let isManagedLink = Self.isAgymgManagedClaudeProjectSkillSymlink(targetURL, in: projectURL)
+                if symlinkDest != sourceURL.path && isManagedLink {
                     try fm.removeItem(at: targetURL)
                     try fm.createSymbolicLink(at: targetURL, withDestinationURL: sourceURL)
                     createdSymlinkNames.append(skillId)
-                } else if Self.isSymlinkPointingToVault(targetURL) || symlinkDest == sourceURL.path {
+                } else if isManagedLink || symlinkDest == sourceURL.path {
                     createdSymlinkNames.append(skillId)
                 }
             } else if !fm.fileExists(atPath: targetURL.path) {
@@ -420,6 +424,55 @@ extension SyncEngine {
         }
     }
 
+    /// Discovers sibling worktree checkout roots sharing `commonGitDir` (main worktree + linked worktrees),
+    /// excluding `projectURL` itself, so removing an entry from shared `commondir/info/exclude` never exposes
+    /// managed resources that are still active in another worktree.
+    nonisolated public static func siblingWorktreeRoots(
+        for projectURL: URL,
+        commonGitDir: URL,
+        fileManager fm: FileManager = .default
+    ) -> [URL] {
+        let currentResolved = resolveEvenIfMissing(projectURL)
+        let worktreesAdminDir = commonGitDir.appendingPathComponent("worktrees", isDirectory: true)
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: worktreesAdminDir.path, isDirectory: &isDir), isDir.boolValue else {
+            return []
+        }
+
+        var rootsByResolvedPath: [String: URL] = [:]
+
+        // 1. Main worktree root (parent of `.git` when non-bare)
+        let mainRoot = commonGitDir.deletingLastPathComponent()
+        if fm.fileExists(atPath: mainRoot.appendingPathComponent(".git").path) {
+            let resolvedMain = resolveEvenIfMissing(mainRoot)
+            if resolvedMain != currentResolved {
+                rootsByResolvedPath[resolvedMain] = mainRoot
+            }
+        }
+
+        // 2. Linked worktree roots via `<commonGitDir>/worktrees/<name>/gitdir`
+        if let wtAdmins = try? fm.contentsOfDirectory(at: worktreesAdminDir, includingPropertiesForKeys: [.isDirectoryKey], options: []) {
+            for wtAdmin in wtAdmins {
+                let gitdirFile = wtAdmin.appendingPathComponent("gitdir")
+                guard let rawGitdir = try? String(contentsOf: gitdirFile, encoding: .utf8) else { continue }
+                let trimmed = rawGitdir.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { continue }
+                let dotGitPath: URL = trimmed.hasPrefix("/")
+                    ? URL(fileURLWithPath: trimmed).standardizedFileURL
+                    : URL(fileURLWithPath: trimmed, relativeTo: wtAdmin).standardizedFileURL
+                let wtRoot = dotGitPath.deletingLastPathComponent()
+                var wtIsDir: ObjCBool = false
+                guard fm.fileExists(atPath: wtRoot.path, isDirectory: &wtIsDir), wtIsDir.boolValue else { continue }
+                let resolvedWT = resolveEvenIfMissing(wtRoot)
+                if resolvedWT != currentResolved {
+                    rootsByResolvedPath[resolvedWT] = wtRoot
+                }
+            }
+        }
+
+        return Array(rootsByResolvedPath.values)
+    }
+
     func removeGitExcludeEntries(at projectURL: URL, entries: Set<String>) {
         guard !entries.isEmpty else { return }
         let fm = FileManager.default
@@ -428,6 +481,22 @@ extension SyncEngine {
             return
         }
 
+        let commonGitDir = gitExcludeURL.deletingLastPathComponent().deletingLastPathComponent()
+        let siblings = Self.siblingWorktreeRoots(for: projectURL, commonGitDir: commonGitDir, fileManager: fm)
+        let removableEntries: Set<String>
+        if siblings.isEmpty {
+            removableEntries = entries
+        } else {
+            removableEntries = entries.filter { entry in
+                !siblings.contains { sibling in
+                    let candidate = sibling.appendingPathComponent(entry)
+                    return fm.fileExists(atPath: candidate.path)
+                        || (try? fm.destinationOfSymbolicLink(atPath: candidate.path)) != nil
+                }
+            }
+        }
+        guard !removableEntries.isEmpty else { return }
+
         do {
             try FileLock.withFileLock(at: gitExcludeURL) {
                 guard let existingContent = try? String(contentsOf: gitExcludeURL, encoding: .utf8) else {
@@ -435,7 +504,7 @@ extension SyncEngine {
                 }
                 let hadTrailingNewline = existingContent.hasSuffix("\n")
                 let lines = existingContent.components(separatedBy: .newlines)
-                let filtered = lines.filter { !entries.contains($0.trimmingCharacters(in: .whitespaces)) }
+                let filtered = lines.filter { !removableEntries.contains($0.trimmingCharacters(in: .whitespaces)) }
                 guard filtered.count != lines.count else { return }
 
                 var updated = filtered.joined(separator: "\n")
@@ -609,8 +678,17 @@ extension SyncEngine {
 
             let targetIsSymlink = isSymlink(at: targetURL)
             if targetIsSymlink {
-                try? fm.removeItem(at: targetURL)
-                removedExcludeEntries.insert("\(relativeItemsDir)/\(item.id)")
+                let isBrokenSymlink = !fm.fileExists(atPath: targetURL.path)
+                if Self.isSymlinkPointingToVault(targetURL) || isBrokenSymlink {
+                    try? fm.removeItem(at: targetURL)
+                    removedExcludeEntries.insert("\(relativeItemsDir)/\(item.id)")
+                } else {
+                    // Never delete or overwrite live user/repo-owned non-Vault symlinks.
+                    if enabledIds.contains(item.id) {
+                        result.includedIds.insert(item.id)
+                    }
+                    continue
+                }
             }
 
             let targetIsManaged = Self.isManagedCopy(at: targetURL)
@@ -750,9 +828,58 @@ extension SyncEngine {
         return isPathInsideVault(absDest) || rawDest.contains("/.gemini/manager-vault/")
     }
 
+    /// Identifies `.claude/skills/<name>` symlinks created by `agymg` itself:
+    /// - Any Vault-pointing symlink, OR
+    /// - Absolute symlinks pointing to `<project>/.agents/skills/<name>`, `<globalPlugins>/*/skills/<name>`,
+    ///   or `<project>/.agents/plugins/*/skills/<name>`.
+    /// Never matches relative user/repo-owned symlinks (e.g. `../../shared/custom-skill`).
+    nonisolated public static func isAgymgManagedClaudeProjectSkillSymlink(
+        _ symlinkURL: URL,
+        in projectURL: URL,
+        fileManager fm: FileManager = .default
+    ) -> Bool {
+        guard let rawDest = try? fm.destinationOfSymbolicLink(atPath: symlinkURL.path) else {
+            return false
+        }
+        if isSymlinkPointingToVault(symlinkURL, fileManager: fm) {
+            return true
+        }
+        guard rawDest.hasPrefix("/") else {
+            return false
+        }
+
+        let skillName = symlinkURL.lastPathComponent
+        let destResolved = resolveEvenIfMissing(URL(fileURLWithPath: rawDest))
+        let projectResolved = resolveEvenIfMissing(projectURL)
+
+        let expectedLocalAgentsSkill = URL(fileURLWithPath: projectResolved)
+            .appendingPathComponent(".agents/skills/\(skillName)")
+            .standardizedFileURL.path
+        if destResolved == expectedLocalAgentsSkill {
+            return true
+        }
+
+        let globalPluginsResolved = resolveEvenIfMissing(PathConstants.globalPluginsDirectory)
+        if destResolved.hasPrefix(globalPluginsResolved + "/"),
+           destResolved.contains("/skills/") {
+            return true
+        }
+
+        let projectPluginsResolved = URL(fileURLWithPath: projectResolved)
+            .appendingPathComponent(".agents/plugins")
+            .standardizedFileURL.path
+        if destResolved.hasPrefix(projectPluginsResolved + "/"),
+           destResolved.contains("/skills/") {
+            return true
+        }
+
+        return false
+    }
+
     nonisolated public static func readManifestResourceIds(
         at manifestURL: URL,
-        excluding excludedIds: Set<String> = []
+        excluding excludedIds: Set<String> = [],
+        vaultOnly: Bool = false
     ) -> Set<String> {
         let fm = FileManager.default
         guard let data = try? Data(contentsOf: manifestURL),
@@ -765,6 +892,16 @@ extension SyncEngine {
         var ids: Set<String> = []
 
         for entry in entries {
+            let rawPath = entry["path"] as? String
+            let resolvedPath = rawPath.map { canonicalPathString($0, relativeTo: projectURL) } ?? ""
+            if vaultOnly {
+                guard let rawPath,
+                      !resolvedPath.isEmpty,
+                      isPathInsideVault(resolvedPath) || (rawPath.hasPrefix("/") && isPathInsideVault(rawPath)) else {
+                    continue
+                }
+            }
+
             if let includeOnly = entry["include_only"] as? [String] {
                 for rawItem in includeOnly {
                     let trimmed = rawItem.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -775,10 +912,8 @@ extension SyncEngine {
                         ids.insert(candidate)
                     }
                 }
-            } else if let rawPath = entry["path"] as? String {
-                let resolved = canonicalPathString(rawPath, relativeTo: projectURL)
-                guard !resolved.isEmpty else { continue }
-                let entryURL = URL(fileURLWithPath: resolved, isDirectory: true)
+            } else if !resolvedPath.isEmpty {
+                let entryURL = URL(fileURLWithPath: resolvedPath, isDirectory: true)
                 let isSingleSkill = fm.fileExists(atPath: entryURL.appendingPathComponent("SKILL.md").path)
                 let isSinglePlugin = fm.fileExists(atPath: entryURL.appendingPathComponent("plugin.json").path)
                     || fm.fileExists(atPath: entryURL.appendingPathComponent(".antigravity-plugin/plugin.json").path)
@@ -801,10 +936,25 @@ extension SyncEngine {
         readManifestResourceIds(at: projectURL.appendingPathComponent(".agents/skills.json"))
     }
 
+    nonisolated public static func readVaultManifestSkillIds(at projectURL: URL) -> Set<String> {
+        readManifestResourceIds(
+            at: projectURL.appendingPathComponent(".agents/skills.json"),
+            vaultOnly: true
+        )
+    }
+
     nonisolated public static func readManifestPluginIds(at projectURL: URL) -> Set<String> {
         readManifestResourceIds(
             at: projectURL.appendingPathComponent(".agents/plugins.json"),
             excluding: ["agy-manager"]
+        )
+    }
+
+    nonisolated public static func readVaultManifestPluginIds(at projectURL: URL) -> Set<String> {
+        readManifestResourceIds(
+            at: projectURL.appendingPathComponent(".agents/plugins.json"),
+            excluding: ["agy-manager"],
+            vaultOnly: true
         )
     }
 
@@ -852,9 +1002,24 @@ extension SyncEngine {
     ) throws {
         let fm = FileManager.default
         var root: [String: Any] = [:]
-        let existingData = try? Data(contentsOf: manifestURL)
-        if let existingData,
-           let existingJSON = try? JSONSerialization.jsonObject(with: existingData) as? [String: Any] {
+        var existingData: Data? = nil
+        if fm.fileExists(atPath: manifestURL.path) {
+            let loadedData: Data
+            do {
+                loadedData = try Data(contentsOf: manifestURL)
+            } catch {
+                throw SyncEngineError.unreadableOrCorruptConfig(path: manifestURL.path, reason: error.localizedDescription)
+            }
+            let parsedObj: Any
+            do {
+                parsedObj = try JSONSerialization.jsonObject(with: loadedData)
+            } catch {
+                throw SyncEngineError.unreadableOrCorruptConfig(path: manifestURL.path, reason: error.localizedDescription)
+            }
+            guard let existingJSON = parsedObj as? [String: Any] else {
+                throw SyncEngineError.unreadableOrCorruptConfig(path: manifestURL.path, reason: "Expected a top-level JSON object")
+            }
+            existingData = loadedData
             root = existingJSON
         }
 
@@ -1003,30 +1168,30 @@ extension SyncEngine {
 
         for configFile in PathConstants.allClaudeConfigFiles {
             let claudeConfigURL = configFile.resolvingSymlinksInPath()
-            try FileLock.withFileLock(at: claudeConfigURL) {
-                var rootDict: [String: Any] = [:]
-                if let existingData = try? Data(contentsOf: claudeConfigURL),
-                   let existingJSON = try? JSONSerialization.jsonObject(with: existingData) as? [String: Any] {
-                    rootDict = existingJSON
-                }
+            let writtenData: Data? = try FileLock.withFileLock(at: claudeConfigURL) {
+                var rootDict = try Self.loadExistingJSONDictionary(at: claudeConfigURL)
 
                 var projectsDict = (rootDict["projects"] as? [String: Any]) ?? [:]
                 let existingEntry = projectsDict[project.path] as? [String: Any]
                 let existingServers = existingEntry?["mcpServers"] as? [String: Any]
 
                 if claudeProjectServers.isEmpty && (existingServers == nil || existingServers?.isEmpty == true) {
-                    return
+                    return nil
                 }
 
                 var projectEntry = existingEntry ?? [:]
                 // Claude Code writes this file constantly, so touch it only when mcpServers actually changed.
-                guard (projectEntry["mcpServers"] as? NSDictionary) != (claudeProjectServers as NSDictionary) else { return }
+                guard (projectEntry["mcpServers"] as? NSDictionary) != (claudeProjectServers as NSDictionary) else { return nil }
                 projectEntry["mcpServers"] = claudeProjectServers
                 projectsDict[project.path] = projectEntry
                 rootDict["projects"] = projectsDict
 
                 let data = try JSONSerialization.data(withJSONObject: rootDict, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
                 try PathConstants.writeSecureData(data, to: claudeConfigURL, permissions: 0o600, preserveExistingPermissions: true)
+                return data
+            }
+            if let writtenData {
+                VaultService.recordClaudeMCPBaseline(for: claudeConfigURL, jsonData: writtenData)
             }
         }
     }
@@ -1081,6 +1246,7 @@ extension SyncEngine {
 import base64
 from datetime import datetime, timedelta, timezone
 import fcntl
+import hashlib
 import json
 import os
 import pwd
@@ -1230,6 +1396,35 @@ def refresh_oauth_token(entry: dict):
     return updated_token
 
 
+def normalize_swift_canonical_path(path: str) -> str:
+    resolved = os.path.realpath(path)
+    for prefix in ("/private/var/", "/private/tmp/", "/private/etc/"):
+        if resolved.startswith(prefix):
+            return resolved[len("/private"):]
+    if resolved in ("/private/var", "/private/tmp", "/private/etc"):
+        return resolved[len("/private"):]
+    return resolved
+
+
+def get_vault_locks_dir(real_home: str) -> str:
+    override = os.environ.get("AGYMG_GEMINI_DIR", "").strip()
+    if override:
+        gemini_dir = os.path.realpath(os.path.expanduser(override))
+    else:
+        gemini_dir = os.path.join(real_home, ".gemini")
+    locks_dir = os.path.join(gemini_dir, "manager-vault", "locks")
+    os.makedirs(locks_dir, mode=0o700, exist_ok=True)
+    return locks_dir
+
+
+def vault_lock_path_for(target_path: str, real_home: str) -> str:
+    canonical = normalize_swift_canonical_path(target_path)
+    raw_name = os.path.basename(canonical).strip(".")
+    safe_name = raw_name if raw_name else "file"
+    path_hash = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:12]
+    return os.path.join(get_vault_locks_dir(real_home), f"{safe_name}-{path_hash}.lock")
+
+
 def clear_claude_needs_auth_cache(real_home: str, server_name: str):
     if not server_name:
         return
@@ -1250,7 +1445,7 @@ def clear_claude_needs_auth_cache(real_home: str, server_name: str):
     for cpath in cache_paths:
         if not os.path.isfile(cpath):
             continue
-        lock_path = cpath + ".lock"
+        lock_path = vault_lock_path_for(cpath, real_home)
         lock_fd = None
         try:
             lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)

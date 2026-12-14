@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 public enum SkillImportError: LocalizedError, Sendable {
     case sourceNotFound(String)
@@ -108,25 +109,49 @@ public struct SkillImportService: Sendable {
         try fm.createDirectory(at: vaultSkillsDir, withIntermediateDirectories: true)
         let destinationDir = vaultSkillsDir.appendingPathComponent(cleanId, isDirectory: true)
 
+        let resolvedSourcePath = resolvedSkillDir.resolvingSymlinksInPath().path
+        let resolvedDestPath = SyncEngine.resolveEvenIfMissing(destinationDir)
+
         // Prevent copying Vault folder onto itself
-        if resolvedSkillDir.resolvingSymlinksInPath().path == destinationDir.resolvingSymlinksInPath().path {
+        if resolvedSourcePath == resolvedDestPath {
             return buildSkillDefinition(id: cleanId, folderURL: destinationDir)
         }
 
-        if fm.fileExists(atPath: destinationDir.path) {
-            if overwrite {
-                try fm.removeItem(at: destinationDir)
-            } else {
-                throw SkillImportError.skillAlreadyExists(cleanId)
-            }
+        // Prevent deleting/overwriting a parent directory that contains the source folder
+        if resolvedSourcePath.hasPrefix(resolvedDestPath + "/") {
+            throw SkillImportError.invalidSkillId("Cannot import a subfolder inside existing Vault skill '\(cleanId)' onto the same ID.")
         }
 
-        try fm.copyItem(at: resolvedSkillDir, to: destinationDir)
+        let destIsSymlink = (try? fm.destinationOfSymbolicLink(atPath: destinationDir.path)) != nil
+        let destExists = fm.fileExists(atPath: destinationDir.path) || destIsSymlink
+        if destExists && !overwrite {
+            throw SkillImportError.skillAlreadyExists(cleanId)
+        }
 
-        // Strip cloned VCS metadata if importing from repository root
-        let gitSubdir = destinationDir.appendingPathComponent(".git")
-        if fm.fileExists(atPath: gitSubdir.path) {
-            try? fm.removeItem(at: gitSubdir)
+        // Stage into a temp directory inside vaultSkillsDir before replacing destinationDir atomically
+        let stagingDir = vaultSkillsDir.appendingPathComponent(".agymg_import_\(UUID().uuidString)", isDirectory: true)
+        do {
+            try fm.copyItem(at: resolvedSkillDir, to: stagingDir)
+
+            // Strip cloned VCS metadata if importing from repository root
+            let gitSubdir = stagingDir.appendingPathComponent(".git")
+            if fm.fileExists(atPath: gitSubdir.path) || (try? fm.destinationOfSymbolicLink(atPath: gitSubdir.path)) != nil {
+                try? fm.removeItem(at: gitSubdir)
+            }
+
+            if destExists {
+                if destIsSymlink {
+                    try fm.removeItem(at: destinationDir)
+                    try fm.moveItem(at: stagingDir, to: destinationDir)
+                } else {
+                    _ = try fm.replaceItemAt(destinationDir, withItemAt: stagingDir, backupItemName: nil, options: [])
+                }
+            } else {
+                try fm.moveItem(at: stagingDir, to: destinationDir)
+            }
+        } catch {
+            try? fm.removeItem(at: stagingDir)
+            throw error
         }
 
         return buildSkillDefinition(id: cleanId, folderURL: destinationDir)
@@ -167,7 +192,11 @@ public struct SkillImportService: Sendable {
         let targetRoot: URL
         if let subpath = parsed.subpath, !subpath.isEmpty {
             let candidate = cloneDir.appendingPathComponent(subpath, isDirectory: true)
-            targetRoot = FileManager.default.fileExists(atPath: candidate.path) ? candidate : cloneDir
+            var isDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: candidate.path, isDirectory: &isDir), isDir.boolValue else {
+                throw SkillImportError.sourceNotFound("Subpath '\(subpath)' not found in repository '\(parsed.repoCloneURL)'.")
+            }
+            targetRoot = candidate
         } else {
             targetRoot = cloneDir
         }
@@ -209,6 +238,20 @@ public struct SkillImportService: Sendable {
         }
     }
 
+    private final class LockedDataBuffer: @unchecked Sendable {
+        private let lock = NSLock()
+        private var data = Data()
+
+        func append(_ chunk: Data) {
+            guard !chunk.isEmpty else { return }
+            lock.withLock { data.append(chunk) }
+        }
+
+        func snapshot() -> Data {
+            lock.withLock { data }
+        }
+    }
+
     private static func runGitCloneSync(arguments: [String], timeoutSeconds: TimeInterval) throws -> GitCloneResult {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
@@ -221,27 +264,60 @@ public struct SkillImportService: Sendable {
         process.environment = env
 
         let stderrPipe = Pipe()
+        let stderrBuffer = LockedDataBuffer()
+        let readHandle = stderrPipe.fileHandleForReading
+        readHandle.readabilityHandler = { handle in
+            let chunk = handle.availableData
+            if chunk.isEmpty {
+                handle.readabilityHandler = nil
+            } else {
+                stderrBuffer.append(chunk)
+            }
+        }
         process.standardOutput = FileHandle.nullDevice
         process.standardError = stderrPipe
 
         let timeoutFlag = AtomicTimeoutFlag()
-        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .userInitiated))
+
+        do {
+            try process.run()
+        } catch {
+            readHandle.readabilityHandler = nil
+            try? readHandle.close()
+            throw error
+        }
+
+        // Create and resume timer only after process.run() succeeds so a suspended DispatchSource is never released.
+        let timerQueue = DispatchQueue.global(qos: .userInitiated)
+        let timer = DispatchSource.makeTimerSource(queue: timerQueue)
         timer.schedule(deadline: .now() + timeoutSeconds)
         timer.setEventHandler {
             timeoutFlag.markTimedOut()
             if process.isRunning {
                 process.terminate()
+                let pid = process.processIdentifier
+                timerQueue.asyncAfter(deadline: .now() + 0.2) {
+                    if process.isRunning && pid > 0 {
+                        _ = Darwin.kill(pid, SIGKILL)
+                    }
+                }
             }
         }
-
-        try process.run()
         timer.resume()
+        defer {
+            timer.cancel()
+        }
 
-        let errData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
-        timer.cancel()
+        readHandle.readabilityHandler = nil
+        // Drain any remaining buffered bytes without blocking if a grandchild held the write FD open after timeout.
+        if !timeoutFlag.isTimedOut {
+            let remaining = readHandle.readDataToEndOfFile()
+            stderrBuffer.append(remaining)
+        }
+        try? readHandle.close()
 
-        let errText = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let errText = String(data: stderrBuffer.snapshot(), encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return GitCloneResult(code: process.terminationStatus, stderr: errText, timedOut: timeoutFlag.isTimedOut)
     }
 
@@ -763,11 +839,16 @@ public struct SkillImportService: Sendable {
                     continue
                 }
             }
-            // Once we've seen the server name and command/url, remaining flags belong to the command's args!
-            if positional.count >= 2 {
-                parsingFlags = false
-            }
             positional.append(tok)
+            // Once we've seen the server name and stdio command, remaining flags belong to the command's args.
+            if positional.count >= 2 {
+                let targetLower = positional[1].lowercased()
+                let looksRemote = transport == "http" || transport == "sse"
+                    || targetLower.hasPrefix("https://") || targetLower.hasPrefix("http://")
+                if !looksRemote {
+                    parsingFlags = false
+                }
+            }
             idx += 1
         }
 
@@ -865,7 +946,13 @@ public struct SkillImportService: Sendable {
             guard components.count >= 2 else { return nil }
             let owner = components[0]
             let repo = components[1].hasSuffix(".git") ? String(components[1].dropLast(4)) : components[1]
-            let skill = explicitSkill
+            let skill: String?
+            if let explicitSkill {
+                guard isSafeURLSegment(explicitSkill) else { return nil }
+                skill = explicitSkill
+            } else {
+                skill = nil
+            }
             let subpath = skill.map { "skills/\($0)" } ?? parsedGH.subpath
             let suggestedId = normalizeSkillId(skill ?? parsedGH.suggestedSkillId)
             return ParsedSkillsRegistryRef(

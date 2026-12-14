@@ -25,8 +25,10 @@ public enum FileLock {
     private static let threadDictionaryKey = "com.nikolastanojevic.agymg.activeFileLocks"
 
     /// Computes a deterministic lock file path inside `<vault>/locks/` for the canonical target file.
+    /// Resolves parent symlinks even when the target leaf does not exist yet so concurrent writers agree on one lock file.
     public static func lockFileURL(for targetURL: URL) -> URL {
-        let canonical = targetURL.resolvingSymlinksInPath()
+        let canonicalPath = SyncEngine.resolveEvenIfMissing(targetURL)
+        let canonical = URL(fileURLWithPath: canonicalPath)
         let rawName = canonical.lastPathComponent.trimmingCharacters(in: CharacterSet(charactersIn: "."))
         let safeName = rawName.isEmpty ? "file" : rawName
         let pathHash = PathConstants.stableShortHash(canonical.path, length: 12)

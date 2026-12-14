@@ -45,7 +45,15 @@ public struct PluginScannerService: Sendable {
     /// Per Antigravity 2.40 rules, installed plugins are enabled by default unless `"enabled": false` is set.
     public static func marketplacePluginEnabledStates() -> [String: Bool] {
         var states: [String: Bool] = [:]
-        for configFile in PathConstants.allAntigravityConfigFiles {
+        // Read secondary AntigravityProfiles first (deterministically sorted), then primary ~/.gemini/config/config.json last
+        // so the primary profile always takes precedence over secondary profiles.
+        let primaryFile = PathConstants.globalAntigravityConfigFile
+        let secondaryFiles = PathConstants.allAntigravityConfigFiles
+            .dropFirst()
+            .sorted { $0.path < $1.path }
+        let orderedFiles = secondaryFiles + [primaryFile]
+
+        for configFile in orderedFiles {
             guard let data = try? Data(contentsOf: configFile),
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let plugins = json["plugins"] as? [String: [String: Any]] else {
@@ -277,7 +285,7 @@ public struct PluginScannerService: Sendable {
                 try? fm.createDirectory(at: vaultDir, withIntermediateDirectories: true)
             }
             // Auto-ingest any non-symlinked plugins from global config (~/.gemini/config/plugins) into the vault
-            autoIngestPlugins(from: PathConstants.globalPluginsDirectory, into: vaultDir)
+            autoIngestPlugins(from: PathConstants.globalPluginsDirectory, into: vaultDir, excludingIds: ["agy-manager"])
         }
 
         return scanPlugins(in: vaultDir)
@@ -306,7 +314,7 @@ public struct PluginScannerService: Sendable {
             }
 
             // 1. Auto-ingest global plugins
-            autoIngestPlugins(from: PathConstants.globalPluginsDirectory, into: vaultDir)
+            autoIngestPlugins(from: PathConstants.globalPluginsDirectory, into: vaultDir, excludingIds: ["agy-manager"])
 
             // 2. Auto-ingest project plugins (excluding agy-manager)
             for project in projects {

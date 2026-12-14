@@ -50,11 +50,14 @@ public struct VaultLoadError: Equatable, Sendable {
 
 public enum VaultPersistenceError: LocalizedError, Sendable {
     case refusedEmptyOverwriteOfCorruptVault(domain: String, fileURL: URL)
+    case refusedOverwriteOfCorruptVault(domain: String, fileURL: URL)
 
     public var errorDescription: String? {
         switch self {
         case .refusedEmptyOverwriteOfCorruptVault(let domain, let fileURL):
             return "Refused to overwrite corrupt Vault file for '\(domain)' at \(fileURL.path) with empty data."
+        case .refusedOverwriteOfCorruptVault(let domain, let fileURL):
+            return "Refused to overwrite corrupt Vault file for '\(domain)' at \(fileURL.path) until corruption is resolved."
         }
     }
 }
@@ -311,13 +314,31 @@ public actor VaultService {
 
         if let rawData = try? Data(contentsOf: canonical) {
             let contentHash = PathConstants.stableShortHash(rawData.base64EncodedString(), length: 16)
-            if preservedCorruptHashes[canonical.path] != contentHash {
+            let parentDir = canonical.deletingLastPathComponent()
+            let corruptPrefix = "\(canonical.lastPathComponent).corrupt-"
+
+            // Avoid creating duplicate .corrupt-<timestamp> files across repeated read-only loads / CLI runs
+            // when an existing .corrupt-* sibling already preserves identical bytes.
+            if let siblings = try? fm.contentsOfDirectory(at: parentDir, includingPropertiesForKeys: nil) {
+                let matchingBackups = siblings
+                    .filter { $0.lastPathComponent.hasPrefix(corruptPrefix) }
+                    .sorted { $0.lastPathComponent > $1.lastPathComponent }
+                for existing in matchingBackups {
+                    if let existingData = try? Data(contentsOf: existing), existingData == rawData {
+                        backupURL = existing
+                        preservedCorruptHashes[canonical.path] = contentHash
+                        break
+                    }
+                }
+            }
+
+            if backupURL == nil && preservedCorruptHashes[canonical.path] != contentHash {
                 let formatter = DateFormatter()
                 formatter.locale = Locale(identifier: "en_US_POSIX")
                 formatter.timeZone = TimeZone(secondsFromGMT: 0)
                 formatter.dateFormat = "yyyyMMdd-HHmmss-SSS"
-                let candidate = canonical.deletingLastPathComponent()
-                    .appendingPathComponent("\(canonical.lastPathComponent).corrupt-\(formatter.string(from: Date()))")
+                let candidate = parentDir
+                    .appendingPathComponent("\(corruptPrefix)\(formatter.string(from: Date()))")
                 do {
                     try PathConstants.writeSecureData(rawData, to: candidate, permissions: 0o600)
                     backupURL = candidate
@@ -419,6 +440,9 @@ public actor VaultService {
         for server in loadServers() {
             masterServers[server.id] = server
         }
+        guard !corruptDomains.contains("servers") else {
+            return ([], [])
+        }
 
         var newGlobalIds: Set<String> = []
         var didAdd = false
@@ -463,8 +487,10 @@ public actor VaultService {
             saveServers(updatedList)
             if !newGlobalIds.isEmpty {
                 var selection = loadGlobalSelection()
-                selection.enabledMCPServerIds.formUnion(newGlobalIds)
-                saveGlobalSelection(selection)
+                if !corruptDomains.contains("global_selection") {
+                    selection.enabledMCPServerIds.formUnion(newGlobalIds)
+                    saveGlobalSelection(selection)
+                }
             }
         }
 
@@ -490,11 +516,15 @@ public actor VaultService {
             PersistentLogger.shared.warning("Skipping external adoption while Vault files have unresolved decode errors.", category: "vault")
             return result
         }
+        let projectsFileIsCorrupt = corruptDomains.contains("projects")
+            || isExistingFileCorrupt(at: PathConstants.vaultProjectsFile, as: [ProjectProfile].self)
 
         // A server turned off in Antigravity is still listed in Claude until the sync, so Claude must not revive it.
         let enabledBefore = selection.enabledMCPServerIds
         let vaultMCPMtime = modificationDate(of: PathConstants.vaultMCPFile)
         let agyMCPMtime = modificationDate(of: PathConstants.globalMCPConfigFile)
+        var claudeBaselines = Self.loadClaudeMCPBaselines()
+        var claudeBaselinesChanged = false
 
         func addOrUpdateServer(
             _ id: String,
@@ -558,7 +588,11 @@ public actor VaultService {
         }
 
         // 2. Claude Code: `claude mcp add` writes to user scope, or to the project entry by default.
-        for configFile in PathConstants.allClaudeConfigFiles {
+        // Because Claude Code constantly rewrites `~/.claude.json` for unrelated metadata (numStartups, session stats),
+        // whole-file mtime alone cannot distinguish a genuine external MCP edit from a stale entry. Track normalized
+        // per-server content hashes in `<vault>/cache/claude_mcp_baseline.json` so unchanged stale entries never
+        // revert Master Vault edits.
+        for configFile in PathConstants.allClaudeConfigFiles where fm.fileExists(atPath: configFile.path) {
             let claudeMtime = modificationDate(of: configFile)
             let claudeIsNewerThanAgy: Bool = {
                 guard let claudeMtime else { return false }
@@ -566,24 +600,41 @@ public actor VaultService {
                 return true
             }()
             let root = readJSONObject(at: configFile)
+            let baselineKey = SyncEngine.resolveEvenIfMissing(configFile)
+            let previousBaseline = claudeBaselines[baselineKey]
+            let observedBaseline = Self.buildClaudeFileMCPBaseline(from: root)
+
             for (id, raw) in mcpServers(in: root) where PathConstants.isSafeResourceId(id) && !ignoredServerIds.contains(id) {
-                let canUpdate = claudeIsNewerThanAgy || !updatedFromAntigravityIds.contains(id)
+                let currentHash = observedBaseline.global[id]
+                let unchangedSinceBaseline = previousBaseline?.global[id] != nil && previousBaseline?.global[id] == currentHash
+                let canUpdate = !unchangedSinceBaseline && (claudeIsNewerThanAgy || !updatedFromAntigravityIds.contains(id))
                 addOrUpdateServer(id, raw: raw, preserveURLKey: false, sourceMtime: claudeMtime, allowUpdate: canUpdate)
                 if !enabledBefore.contains(id), selection.enabledMCPServerIds.insert(id).inserted {
                     result.serverIds.insert(id)
                 }
             }
 
-            let claudeProjects = root["projects"] as? [String: [String: Any]] ?? [:]
-            for index in updatedProjects.indices {
-                let projectServers = mcpServers(in: claudeProjects[updatedProjects[index].path] ?? [:])
-                for (id, raw) in projectServers where PathConstants.isSafeResourceId(id) && !ignoredServerIds.contains(id) {
-                    let canUpdate = claudeIsNewerThanAgy || !updatedFromAntigravityIds.contains(id)
-                    addOrUpdateServer(id, raw: raw, preserveURLKey: false, sourceMtime: claudeMtime, allowUpdate: canUpdate)
-                    if updatedProjects[index].enabledMCPServerIds.insert(id).inserted {
-                        result.projectIds.insert(updatedProjects[index].id)
+            if !projectsFileIsCorrupt {
+                let claudeProjects = root["projects"] as? [String: [String: Any]] ?? [:]
+                for index in updatedProjects.indices {
+                    let projectPath = updatedProjects[index].path
+                    let projectServers = mcpServers(in: claudeProjects[projectPath] ?? [:])
+                    for (id, raw) in projectServers where PathConstants.isSafeResourceId(id) && !ignoredServerIds.contains(id) {
+                        let currentHash = observedBaseline.projects[projectPath]?[id]
+                        let unchangedSinceBaseline = previousBaseline?.projects[projectPath]?[id] != nil
+                            && previousBaseline?.projects[projectPath]?[id] == currentHash
+                        let canUpdate = !unchangedSinceBaseline && (claudeIsNewerThanAgy || !updatedFromAntigravityIds.contains(id))
+                        addOrUpdateServer(id, raw: raw, preserveURLKey: false, sourceMtime: claudeMtime, allowUpdate: canUpdate)
+                        if updatedProjects[index].enabledMCPServerIds.insert(id).inserted {
+                            result.projectIds.insert(updatedProjects[index].id)
+                        }
                     }
                 }
+            }
+
+            if previousBaseline != observedBaseline {
+                claudeBaselines[baselineKey] = observedBaseline
+                claudeBaselinesChanged = true
             }
         }
 
@@ -607,6 +658,9 @@ public actor VaultService {
                 try? fm.createDirectory(at: PathConstants.vaultSkillsDirectory, withIntermediateDirectories: true)
                 do {
                     try fm.moveItem(at: item, to: vaultURL)
+                    if directory == PathConstants.agentsGlobalSkillsDirectory {
+                        try? fm.createSymbolicLink(at: item, withDestinationURL: vaultURL)
+                    }
                     lastDiskWriteDate = Date()
                     selection.enabledSkillIds.insert(skillId)
                     result.skillIds.insert(skillId)
@@ -674,6 +728,10 @@ public actor VaultService {
             }
         }
 
+        if claudeBaselinesChanged && (fm.fileExists(atPath: PathConstants.vaultDirectory.path) || !result.isEmpty) {
+            Self.saveClaudeMCPBaselines(claudeBaselines)
+        }
+
         guard !result.isEmpty else { return result }
         if master != initialMaster {
             saveServers(master.values.sorted { $0.id < $1.id })
@@ -681,7 +739,7 @@ public actor VaultService {
         if selection != initialSelection {
             saveGlobalSelection(selection)
         }
-        if !result.projectIds.isEmpty {
+        if !result.projectIds.isEmpty && !projectsFileIsCorrupt {
             saveProjects(updatedProjects)
         }
         return result
@@ -771,6 +829,10 @@ public actor VaultService {
     /// - Preserves `"url"` for Antigravity 2.40 Streamable HTTP when `preserveURLKey == true`,
     ///   or maps `"url"` -> `"serverUrl"` when converting from Claude Code (`preserveURLKey == false`).
     private func antigravityConfig(from raw: [String: Any], preserveURLKey: Bool = false) -> [String: JSONValue] {
+        Self.normalizeToAntigravityConfig(from: raw, preserveURLKey: preserveURLKey)
+    }
+
+    internal static func normalizeToAntigravityConfig(from raw: [String: Any], preserveURLKey: Bool = false) -> [String: JSONValue] {
         var config = raw
         config.removeValue(forKey: "headersHelper")
         config.removeValue(forKey: "disabled")
@@ -788,6 +850,131 @@ public actor VaultService {
             config["serverUrl"] = url
         }
         return config.mapValues { JSONValue(any: $0) }
+    }
+
+    // MARK: - Claude MCP Baseline Tracking (Prevents Stale Reversion on Unrelated ~/.claude.json Writes)
+
+    private struct ClaudeFileMCPBaseline: Codable, Sendable, Equatable {
+        var global: [String: String] = [:]
+        var projects: [String: [String: String]] = [:]
+    }
+
+    private static var claudeMCPBaselineFile: URL {
+        PathConstants.vaultDirectory.appendingPathComponent("cache/claude_mcp_baseline.json")
+    }
+
+    internal static func canonicalMCPConfigHash(from raw: [String: Any]) -> String {
+        let normalized = normalizeToAntigravityConfig(from: raw, preserveURLKey: false)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        guard let data = try? encoder.encode(normalized),
+              let text = String(data: data, encoding: .utf8) else {
+            return ""
+        }
+        return PathConstants.stableShortHash(text, length: 32)
+    }
+
+    private static func buildClaudeFileMCPBaseline(from root: [String: Any]) -> ClaudeFileMCPBaseline {
+        var baseline = ClaudeFileMCPBaseline()
+        if let globalServers = root["mcpServers"] as? [String: [String: Any]] {
+            for (id, raw) in globalServers where PathConstants.isSafeResourceId(id) {
+                baseline.global[id] = canonicalMCPConfigHash(from: raw)
+            }
+        }
+        if let projectsDict = root["projects"] as? [String: [String: Any]] {
+            for (projPath, entry) in projectsDict {
+                guard let projServers = entry["mcpServers"] as? [String: [String: Any]], !projServers.isEmpty else {
+                    continue
+                }
+                var projHashes: [String: String] = [:]
+                for (id, raw) in projServers where PathConstants.isSafeResourceId(id) {
+                    projHashes[id] = canonicalMCPConfigHash(from: raw)
+                }
+                if !projHashes.isEmpty {
+                    baseline.projects[projPath] = projHashes
+                }
+            }
+        }
+        return baseline
+    }
+
+    private static func loadClaudeMCPBaselines() -> [String: ClaudeFileMCPBaseline] {
+        let fileURL = claudeMCPBaselineFile
+        guard FileManager.default.fileExists(atPath: fileURL.path) else { return [:] }
+        return (try? FileLock.withFileLock(at: fileURL, shared: true) {
+            let data = try Data(contentsOf: fileURL)
+            return try JSONDecoder().decode([String: ClaudeFileMCPBaseline].self, from: data)
+        }) ?? [:]
+    }
+
+    private static func saveClaudeMCPBaselines(_ baselines: [String: ClaudeFileMCPBaseline]) {
+        let fileURL = claudeMCPBaselineFile
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        guard let data = try? encoder.encode(baselines) else { return }
+        try? FileLock.withFileLock(at: fileURL) {
+            try PathConstants.writeSecureData(data, to: fileURL, permissions: 0o600)
+        }
+    }
+
+    internal static func recordClaudeMCPBaseline(for configURL: URL, jsonData: Data) {
+        guard let rootDict = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any] else {
+            return
+        }
+        recordClaudeMCPBaseline(for: configURL, rootDict: rootDict)
+    }
+
+    internal static func recordClaudeMCPBaseline(for configURL: URL, rootDict: [String: Any]) {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: PathConstants.vaultDirectory.path) else { return }
+        let key = SyncEngine.resolveEvenIfMissing(configURL)
+        let snapshot = buildClaudeFileMCPBaseline(from: rootDict)
+        let fileURL = claudeMCPBaselineFile
+        try? FileLock.withFileLock(at: fileURL) {
+            var baselines: [String: ClaudeFileMCPBaseline] = [:]
+            if let data = try? Data(contentsOf: fileURL),
+               let decoded = try? JSONDecoder().decode([String: ClaudeFileMCPBaseline].self, from: data) {
+                baselines = decoded
+            }
+            guard baselines[key] != snapshot else { return }
+            baselines[key] = snapshot
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+            let encoded = try encoder.encode(baselines)
+            try PathConstants.writeSecureData(encoded, to: fileURL, permissions: 0o600)
+        }
+    }
+
+    internal static func snapshotCurrentClaudeMCPBaselines() {
+        let fm = FileManager.default
+        let existingConfigs = PathConstants.allClaudeConfigFiles.filter { fm.fileExists(atPath: $0.path) }
+        guard !existingConfigs.isEmpty else { return }
+        let fileURL = claudeMCPBaselineFile
+        try? FileLock.withFileLock(at: fileURL) {
+            var baselines: [String: ClaudeFileMCPBaseline] = [:]
+            if let data = try? Data(contentsOf: fileURL),
+               let decoded = try? JSONDecoder().decode([String: ClaudeFileMCPBaseline].self, from: data) {
+                baselines = decoded
+            }
+            var changed = false
+            for configFile in existingConfigs {
+                guard let data = try? Data(contentsOf: configFile),
+                      let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                    continue
+                }
+                let key = SyncEngine.resolveEvenIfMissing(configFile)
+                let snapshot = buildClaudeFileMCPBaseline(from: root)
+                if baselines[key] != snapshot {
+                    baselines[key] = snapshot
+                    changed = true
+                }
+            }
+            guard changed else { return }
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+            let encoded = try encoder.encode(baselines)
+            try PathConstants.writeSecureData(encoded, to: fileURL, permissions: 0o600)
+        }
     }
 
     private func extractServers(from fileURL: URL, into masterServers: inout [String: MCPServerDefinition], didAdd: inout Bool) {
@@ -869,14 +1056,17 @@ public actor VaultService {
 
         try ensureVaultDirectoryPermissions()
         try FileLock.withFileLock(at: fileURL) {
-            if sanitized.isEmpty && !allowEmptyOverwrite && (corruptDomains.contains("servers") || isExistingFileCorrupt(at: fileURL, as: [MCPServerDefinition].self)) {
-                throw VaultPersistenceError.refusedEmptyOverwriteOfCorruptVault(domain: "servers", fileURL: fileURL)
+            if !allowEmptyOverwrite && (corruptDomains.contains("servers") || isExistingFileCorrupt(at: fileURL, as: [MCPServerDefinition].self)) {
+                throw sanitized.isEmpty
+                    ? VaultPersistenceError.refusedEmptyOverwriteOfCorruptVault(domain: "servers", fileURL: fileURL)
+                    : VaultPersistenceError.refusedOverwriteOfCorruptVault(domain: "servers", fileURL: fileURL)
             }
             try PathConstants.writeSecureData(data, to: fileURL, permissions: 0o600)
         }
         corruptDomains.remove("servers")
         lastWriteError = nil
         lastDiskWriteDate = Date()
+        Self.snapshotCurrentClaudeMCPBaselines()
     }
 
     // MARK: - Projects
@@ -944,7 +1134,7 @@ public actor VaultService {
                 updated.isMissingOnDisk = false
                 updated.enabledMCPServerIds.formUnion(disc.enabledMCPServerIds)
                 updated.enabledSkillIds.formUnion(disc.enabledSkillIds)
-                updated.enabledPluginIds.formUnion(disc.enabledPluginIds)
+                updated.enabledPluginIds.formUnion(managedOnlyDiscoveredPluginIds(from: disc))
                 mergedByCanonicalPath[canonicalKey] = updated
             } else {
                 mergedByCanonicalPath[canonicalKey] = disc
@@ -977,8 +1167,10 @@ public actor VaultService {
 
         try ensureVaultDirectoryPermissions()
         try FileLock.withFileLock(at: fileURL) {
-            if projects.isEmpty && !allowEmptyOverwrite && (corruptDomains.contains("projects") || isExistingFileCorrupt(at: fileURL, as: [ProjectProfile].self)) {
-                throw VaultPersistenceError.refusedEmptyOverwriteOfCorruptVault(domain: "projects", fileURL: fileURL)
+            if !allowEmptyOverwrite && (corruptDomains.contains("projects") || isExistingFileCorrupt(at: fileURL, as: [ProjectProfile].self)) {
+                throw projects.isEmpty
+                    ? VaultPersistenceError.refusedEmptyOverwriteOfCorruptVault(domain: "projects", fileURL: fileURL)
+                    : VaultPersistenceError.refusedOverwriteOfCorruptVault(domain: "projects", fileURL: fileURL)
             }
             try PathConstants.writeSecureData(data, to: fileURL, permissions: 0o600)
         }
@@ -1026,8 +1218,10 @@ public actor VaultService {
 
         try ensureVaultDirectoryPermissions()
         try FileLock.withFileLock(at: fileURL) {
-            if selection.isEmpty && !allowEmptyOverwrite && (corruptDomains.contains("global_selection") || isExistingFileCorrupt(at: fileURL, as: GlobalSelection.self)) {
-                throw VaultPersistenceError.refusedEmptyOverwriteOfCorruptVault(domain: "global_selection", fileURL: fileURL)
+            if !allowEmptyOverwrite && (corruptDomains.contains("global_selection") || isExistingFileCorrupt(at: fileURL, as: GlobalSelection.self)) {
+                throw selection.isEmpty
+                    ? VaultPersistenceError.refusedEmptyOverwriteOfCorruptVault(domain: "global_selection", fileURL: fileURL)
+                    : VaultPersistenceError.refusedOverwriteOfCorruptVault(domain: "global_selection", fileURL: fileURL)
             }
             try PathConstants.writeSecureData(data, to: fileURL, permissions: 0o600)
         }
@@ -1137,7 +1331,7 @@ public actor VaultService {
                 existing.isMissingOnDisk = false
                 existing.enabledMCPServerIds.formUnion(disc.enabledMCPServerIds)
                 existing.enabledSkillIds.formUnion(disc.enabledSkillIds)
-                existing.enabledPluginIds.formUnion(disc.enabledPluginIds)
+                existing.enabledPluginIds.formUnion(managedOnlyDiscoveredPluginIds(from: disc))
                 mergedByCanonicalPath[key] = existing
             } else {
                 mergedByCanonicalPath[key] = disc
@@ -1203,7 +1397,7 @@ public actor VaultService {
                 existing.isMissingOnDisk = false
                 existing.enabledMCPServerIds.formUnion(disc.enabledMCPServerIds)
                 existing.enabledSkillIds.formUnion(disc.enabledSkillIds)
-                existing.enabledPluginIds.formUnion(disc.enabledPluginIds)
+                existing.enabledPluginIds.formUnion(managedOnlyDiscoveredPluginIds(from: disc))
                 mergedByCanonicalPath[key] = existing
             } else {
                 mergedByCanonicalPath[key] = disc
@@ -1211,6 +1405,23 @@ public actor VaultService {
         }
 
         return Array(mergedByCanonicalPath.values).sorted(by: ProjectProfile.persistedSortComparator)
+    }
+
+    /// For an already-saved project in `projects.json`, only merge discovered plugin IDs that are
+    /// agymg-managed copies, symlinks, or Vault-manifest entries—preventing disabled repo-committed
+    /// physical `.agents/plugins/<id>` folders from resurrecting into `enabledPluginIds` on reload.
+    private func managedOnlyDiscoveredPluginIds(from disc: ProjectProfile) -> Set<String> {
+        let projectURL = URL(fileURLWithPath: disc.path)
+        let pluginsDir = projectURL.appendingPathComponent(".agents/plugins", isDirectory: true)
+        let vaultManifestIds = SyncEngine.readVaultManifestPluginIds(at: projectURL)
+        return disc.enabledPluginIds.filter { pluginId in
+            if vaultManifestIds.contains(pluginId) {
+                return true
+            }
+            let pluginURL = pluginsDir.appendingPathComponent(pluginId)
+            let isLink = (try? fm.destinationOfSymbolicLink(atPath: pluginURL.path)) != nil
+            return isLink || SyncEngine.isManagedCopy(at: pluginURL)
+        }
     }
 
     private func isArchivedOrExcludedProject(_ saved: ProjectProfile, rootPrefix: String? = nil) -> Bool {
