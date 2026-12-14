@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+CALLER_PWD="$(pwd)"
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 
@@ -16,8 +17,8 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     --output)
-      if [[ $# -lt 2 ]]; then
-        echo "Error: --output requires a directory path." >&2
+      if [[ $# -lt 2 || -z "${2//[[:space:]]/}" || "$2" == -* ]]; then
+        echo "Error: --output requires a non-empty directory path." >&2
         exit 2
       fi
       OUTPUT_DIR="$2"
@@ -26,6 +27,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --output=*)
       OUTPUT_DIR="${1#--output=}"
+      if [[ -z "${OUTPUT_DIR//[[:space:]]/}" ]]; then
+        echo "Error: --output requires a non-empty directory path." >&2
+        exit 2
+      fi
       CUSTOM_OUTPUT=1
       shift
       ;;
@@ -44,6 +49,15 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+if [[ "$CUSTOM_OUTPUT" == "1" ]]; then
+  case "$OUTPUT_DIR" in
+    /*) ;;
+    "~") OUTPUT_DIR="$HOME" ;;
+    "~/"*) OUTPUT_DIR="$HOME/${OUTPUT_DIR#~/}" ;;
+    *) OUTPUT_DIR="$CALLER_PWD/$OUTPUT_DIR" ;;
+  esac
+fi
 
 if [[ -f "$ROOT/version.env" ]]; then
   source "$ROOT/version.env"

@@ -548,7 +548,11 @@ public enum CLIRunner {
                 guard i + 1 < args.count, !args[i + 1].hasPrefix("-") else {
                     return .error(usageError("Missing value for '--project'.", usage: usage))
                 }
-                requestedPath = args[i + 1]
+                let value = args[i + 1]
+                guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    return .error(usageError("Empty value for '--project'.", usage: usage))
+                }
+                requestedPath = value
                 i += 1
             } else if arg.hasPrefix("--project=") {
                 let value = String(arg.dropFirst("--project=".count))
@@ -585,7 +589,10 @@ public enum CLIRunner {
         let globalSelection = await vault.loadGlobalSelection()
         let skills = SkillScannerService().scanVaultSkills(readOnly: true)
         let plugins = PluginScannerService().scanAllPlugins(projects: [], readOnly: true)
-        let savedProjects = await vault.loadSavedProjectsWithoutTCC(allowingCWD: parsed.projectPath)
+        let resolvedAllowingCWD = resolveCLIPath(parsed.projectPath, relativeTo: currentDirectoryPath)
+        let savedProjects = await vault.loadSavedProjectsWithoutTCC(allowingCWD: resolvedAllowingCWD)
+        let corruptDomains = await vault.corruptDomains
+        let lastLoadError = await vault.lastLoadError
 
         let skillScanner = SkillScannerService()
         let resolvedProjectSummary: CLIStatusProjectSummary?
@@ -633,7 +640,7 @@ public enum CLIRunner {
             doctorProjects = savedProjects
         }
 
-        let report = MCPDiagnosticsService().runDoctor(
+        let rawReport = MCPDiagnosticsService().runDoctor(
             servers: servers,
             globalServerIds: globalSelection.enabledMCPServerIds,
             skills: skills,
@@ -641,6 +648,11 @@ public enum CLIRunner {
             projects: doctorProjects,
             plugins: plugins,
             globalPluginIds: globalSelection.enabledPluginIds
+        )
+        let report = normalizeDoctorReport(
+            rawReport,
+            corruptDomains: corruptDomains,
+            lastLoadError: lastLoadError
         )
 
         let validServerIds = Set(servers.map(\.id))
@@ -709,7 +721,11 @@ public enum CLIRunner {
                 guard i + 1 < args.count, !args[i + 1].hasPrefix("-") else {
                     return usageError("Missing value for '--project'.", usage: usage)
                 }
-                requestedPath = args[i + 1]
+                let value = args[i + 1]
+                guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    return usageError("Empty value for '--project'.", usage: usage)
+                }
+                requestedPath = value
                 i += 1
             } else if arg.hasPrefix("--project=") {
                 let value = String(arg.dropFirst("--project=".count))
@@ -748,7 +764,8 @@ public enum CLIRunner {
         let globalSelection = await vault.loadGlobalSelection()
         let skills = SkillScannerService().scanVaultSkills(readOnly: true).sorted { $0.id < $1.id }
         let plugins = PluginScannerService().scanAllPlugins(projects: [], readOnly: true).sorted { $0.id < $1.id }
-        let projects = await vault.loadSavedProjectsWithoutTCC(allowingCWD: requestedPath).sorted { $0.id < $1.id }
+        let resolvedAllowingCWD = resolveCLIPath(requestedPath, relativeTo: currentDirectoryPath)
+        let projects = await vault.loadSavedProjectsWithoutTCC(allowingCWD: resolvedAllowingCWD).sorted { $0.id < $1.id }
 
         let targetProject: ProjectProfile?
         if let requestedPath {
@@ -1094,6 +1111,8 @@ public enum CLIRunner {
         let plugins: [PluginDefinition]
         let projects: [ProjectProfile]
         let targetProject: ProjectProfile?
+        let corruptDomains: Set<String>
+        let lastLoadError: VaultLoadError?
     }
 
     private static func loadDiagnosticsContext(
@@ -1105,7 +1124,10 @@ public enum CLIRunner {
         let globalSelection = await vault.loadGlobalSelection()
         let skills = SkillScannerService().scanVaultSkills(readOnly: true)
         let plugins = PluginScannerService().scanAllPlugins(projects: [], readOnly: true)
-        var projects = await vault.loadSavedProjectsWithoutTCC(allowingCWD: requestedPath)
+        let resolvedAllowingCWD = resolveCLIPath(requestedPath, relativeTo: currentDirectoryPath)
+        var projects = await vault.loadSavedProjectsWithoutTCC(allowingCWD: resolvedAllowingCWD)
+        let corruptDomains = await vault.corruptDomains
+        let lastLoadError = await vault.lastLoadError
         var targetProject: ProjectProfile? = nil
 
         if let requestedPath {
@@ -1121,7 +1143,96 @@ public enum CLIRunner {
             skills: skills,
             plugins: plugins,
             projects: projects,
-            targetProject: targetProject
+            targetProject: targetProject,
+            corruptDomains: corruptDomains,
+            lastLoadError: lastLoadError
+        )
+    }
+
+    private static func isFailedProjectAudit(_ audit: CLIDoctorAuditSummary) -> Bool {
+        let lowered = audit.status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return lowered == "failed"
+            || lowered.contains("error")
+            || lowered.contains("fail")
+            || lowered.contains("action required")
+    }
+
+    private static func vaultFilename(forCorruptDomain domain: String) -> String {
+        switch domain {
+        case "servers": return PathConstants.vaultMCPFile.lastPathComponent
+        case "global_selection": return PathConstants.vaultGlobalConfigFile.lastPathComponent
+        case "projects": return PathConstants.vaultProjectsFile.lastPathComponent
+        default: return "\(domain).json"
+        }
+    }
+
+    private static func corruptVaultDriftIssues(
+        corruptDomains: Set<String>,
+        lastLoadError: VaultLoadError?
+    ) -> [DriftIssue] {
+        corruptDomains.sorted().map { domain in
+            let filename = vaultFilename(forCorruptDomain: domain)
+            let reason: String
+            if let err = lastLoadError, err.domain == domain {
+                reason = err.message
+            } else {
+                reason = "File could not be decoded as valid JSON."
+            }
+            return DriftIssue(
+                id: "vault:corrupt:\(domain)",
+                scope: "vault",
+                target: "vault:\(filename)",
+                detail: "Corrupt Vault file '\(filename)' (\(domain)): \(reason)",
+                severity: .error
+            )
+        }
+    }
+
+    private static func normalizeDoctorReport(
+        _ rawReport: CLIDoctorResponse,
+        corruptDomains: Set<String>,
+        lastLoadError: VaultLoadError?
+    ) -> CLIDoctorResponse {
+        let existingIds = Set(rawReport.driftIssues.map(\.id))
+        let corruptIssues = corruptVaultDriftIssues(
+            corruptDomains: corruptDomains,
+            lastLoadError: lastLoadError
+        ).filter { !existingIds.contains($0.id) }
+
+        let allDriftIssues = rawReport.driftIssues + corruptIssues
+
+        let serverErrors = rawReport.serverHealth.filter { $0.state == .error }.count
+        let rawDriftErrors = rawReport.driftIssues.filter { $0.severity == .error }.count
+        let driftErrorProjectIds = Set(
+            rawReport.driftIssues
+                .filter { $0.severity == .error && $0.scope.hasPrefix("project:") }
+                .map { String($0.scope.dropFirst("project:".count)) }
+        )
+        let unrepresentedFailedAudits = rawReport.projectAudits.filter { audit in
+            isFailedProjectAudit(audit) && !driftErrorProjectIds.contains(audit.projectId)
+        }.count
+
+        // Preserve any failed-audit counting performed upstream without double-counting.
+        let baseErrorCount = max(rawReport.errorCount, serverErrors + rawDriftErrors + unrepresentedFailedAudits)
+        let totalErrorCount = baseErrorCount + corruptIssues.count
+        let warningCount = rawReport.warningCount
+
+        let status: String
+        if totalErrorCount > 0 {
+            status = "error"
+        } else if warningCount > 0 || rawReport.status == "warning" {
+            status = "warning"
+        } else {
+            status = "healthy"
+        }
+
+        return CLIDoctorResponse(
+            status: status,
+            serverHealth: rawReport.serverHealth,
+            driftIssues: allDriftIssues,
+            projectAudits: rawReport.projectAudits,
+            errorCount: totalErrorCount,
+            warningCount: warningCount
         )
     }
 
@@ -1144,7 +1255,11 @@ public enum CLIRunner {
                 guard i + 1 < args.count, !args[i + 1].hasPrefix("-") else {
                     return usageError("Missing value for '--project'.", usage: usage)
                 }
-                requestedPath = args[i + 1]
+                let value = args[i + 1]
+                guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    return usageError("Empty value for '--project'.", usage: usage)
+                }
+                requestedPath = value
                 i += 1
             } else if arg.hasPrefix("--project=") {
                 let value = String(arg.dropFirst("--project=".count))
@@ -1198,7 +1313,7 @@ public enum CLIRunner {
             }
         }
 
-        let report = diagnostics.runDoctor(
+        let rawReport = diagnostics.runDoctor(
             servers: ctx.servers,
             globalServerIds: ctx.globalSelection.enabledMCPServerIds,
             skills: ctx.skills,
@@ -1207,9 +1322,20 @@ public enum CLIRunner {
             plugins: ctx.plugins,
             globalPluginIds: ctx.globalSelection.enabledPluginIds
         )
+        let report = normalizeDoctorReport(
+            rawReport,
+            corruptDomains: ctx.corruptDomains,
+            lastLoadError: ctx.lastLoadError
+        )
 
         var p0Errors: [String] = []
         var warnings: [String] = []
+
+        let serverById = Dictionary(uniqueKeysWithValues: ctx.servers.map { ($0.id, $0) })
+        var reportedOAuthErrorHashes: Set<String> = []
+        var reportedOAuthWarningHashes: Set<String> = []
+        var reportedOAuthErrorHosts: Set<String> = []
+        var reportedOAuthWarningHosts: Set<String> = []
 
         for item in report.serverHealth {
             if item.state == .error {
@@ -1217,45 +1343,114 @@ public enum CLIRunner {
             } else if item.state == .warning {
                 warnings.append("mcp:\(item.serverId) — \(item.summary): \(item.detail)")
             }
-        }
-        for drift in report.driftIssues {
-            if drift.severity == .error {
-                p0Errors.append("drift:\(drift.scope) (\(drift.target)) — \(drift.detail)")
-            } else {
-                warnings.append("drift:\(drift.scope) (\(drift.target)) — \(drift.detail)")
-            }
-        }
-        for audit in report.projectAudits {
-            let lowered = audit.status.lowercased()
-            if (lowered.contains("error") || lowered.contains("fail") || lowered.contains("action required")) && !audit.warnings.isEmpty {
-                let entry = "project:\(audit.projectName) — \(audit.warnings.joined(separator: "; "))"
-                if !p0Errors.contains(where: { $0.contains(audit.projectName) }) {
-                    p0Errors.append(entry)
+            if item.oauthExpiry != nil,
+               (item.state == .error || item.state == .warning),
+               let rawURL = serverById[item.serverId]?.serverUrl {
+                let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+                let normalized = SyncEngine.normalizeServerURL(trimmed)
+                let hashId = PathConstants.stableShortHash(normalized)
+                let host = (URL(string: normalized)?.host ?? URL(string: trimmed)?.host)?.lowercased()
+                if item.state == .error {
+                    reportedOAuthErrorHashes.insert(hashId)
+                    if let host, !host.isEmpty { reportedOAuthErrorHosts.insert(host) }
+                } else {
+                    reportedOAuthWarningHashes.insert(hashId)
+                    if let host, !host.isEmpty { reportedOAuthWarningHosts.insert(host) }
                 }
             }
         }
+
+        var driftErrorProjectIds: Set<String> = []
+        var driftDuplicateMCPKeys: Set<String> = []
+        for drift in report.driftIssues {
+            if drift.severity == .error {
+                p0Errors.append("drift:\(drift.scope) (\(drift.target)) — \(drift.detail)")
+                if drift.scope.hasPrefix("project:") {
+                    driftErrorProjectIds.insert(String(drift.scope.dropFirst("project:".count)))
+                }
+            } else {
+                warnings.append("drift:\(drift.scope) (\(drift.target)) — \(drift.detail)")
+            }
+            if drift.id.hasPrefix("drift:duplicate-mcp:global:") {
+                let serverId = String(drift.id.dropFirst("drift:duplicate-mcp:global:".count))
+                driftDuplicateMCPKeys.insert("global:\(serverId)")
+            } else if drift.id.hasPrefix("drift:duplicate-mcp:proj:") {
+                let suffix = String(drift.id.dropFirst("drift:duplicate-mcp:proj:".count))
+                driftDuplicateMCPKeys.insert("proj:\(suffix)")
+            }
+        }
+
+        for audit in report.projectAudits {
+            if isFailedProjectAudit(audit) && !driftErrorProjectIds.contains(audit.projectId) {
+                let detail = audit.warnings.isEmpty
+                    ? "Project audit failed (\(audit.status))"
+                    : audit.warnings.joined(separator: "; ")
+                p0Errors.append("project:\(audit.projectName) — \(detail)")
+            }
+        }
+
+        func isOverlappingDoctorFinding(_ issue: GuardrailIssue) -> Bool {
+            if issue.category == .duplicateMCP {
+                if issue.id.hasPrefix("guardrail:dup-mcp:global-plugin:") {
+                    let serverId = String(issue.id.dropFirst("guardrail:dup-mcp:global-plugin:".count))
+                    return driftDuplicateMCPKeys.contains("global:\(serverId)")
+                }
+                if issue.id.hasPrefix("guardrail:dup-mcp:proj-plugin:") {
+                    let suffix = String(issue.id.dropFirst("guardrail:dup-mcp:proj-plugin:".count))
+                    return driftDuplicateMCPKeys.contains("proj:\(suffix)")
+                }
+            } else if issue.category == .oauthToken {
+                let hashId: String?
+                if issue.id.hasPrefix("guardrail:oauth-expired:") {
+                    hashId = String(issue.id.dropFirst("guardrail:oauth-expired:".count))
+                } else if issue.id.hasPrefix("guardrail:oauth-expiring:") {
+                    hashId = String(issue.id.dropFirst("guardrail:oauth-expiring:".count))
+                } else {
+                    hashId = nil
+                }
+                let titleHost = issue.title.components(separatedBy: ": ").last?
+                    .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                switch issue.severity {
+                case .critical:
+                    if let hashId, reportedOAuthErrorHashes.contains(hashId) { return true }
+                    if let titleHost, !titleHost.isEmpty, reportedOAuthErrorHosts.contains(titleHost) { return true }
+                case .warning:
+                    if let hashId, reportedOAuthWarningHashes.contains(hashId) { return true }
+                    if let titleHost, !titleHost.isEmpty, reportedOAuthWarningHosts.contains(titleHost) { return true }
+                case .info:
+                    return false
+                }
+            }
+            return false
+        }
+
+        var uniqueGuardrailCriticals = 0
+        var uniqueGuardrailWarnings = 0
         for issue in guardrails {
+            if isOverlappingDoctorFinding(issue) {
+                continue
+            }
             let line = "guardrail:\(issue.category.rawValue) — \(issue.title): \(issue.detail)"
             switch issue.severity {
             case .critical:
+                uniqueGuardrailCriticals += 1
                 p0Errors.append(line)
             case .warning:
+                uniqueGuardrailWarnings += 1
                 warnings.append(line)
             case .info:
                 break
             }
         }
 
-        let guardrailCriticals = guardrails.filter { $0.severity == .critical }.count
-        let guardrailWarnings = guardrails.filter { $0.severity == .warning }.count
-        let hasP0Errors = !p0Errors.isEmpty || report.status == "error" || report.errorCount > 0 || guardrailCriticals > 0
-        let hasWarnings = !warnings.isEmpty || report.status == "warning" || report.warningCount > 0 || guardrailWarnings > 0
+        let hasP0Errors = !p0Errors.isEmpty || report.status == "error" || report.errorCount > 0 || uniqueGuardrailCriticals > 0
+        let hasWarnings = !warnings.isEmpty || report.status == "warning" || report.warningCount > 0 || uniqueGuardrailWarnings > 0
         let overallStatus = hasP0Errors ? "error" : (hasWarnings ? "warning" : "healthy")
         let exitCode: Int32 = hasP0Errors ? 1 : 0
         let response = CLIHealthResponse(
             status: overallStatus,
-            errorCount: max(report.errorCount + guardrailCriticals, p0Errors.count),
-            warningCount: max(report.warningCount + guardrailWarnings, warnings.count),
+            errorCount: max(report.errorCount + uniqueGuardrailCriticals, p0Errors.count),
+            warningCount: max(report.warningCount + uniqueGuardrailWarnings, warnings.count),
             driftCount: report.driftIssues.count,
             p0Errors: p0Errors,
             warnings: warnings,
@@ -1308,7 +1503,7 @@ public enum CLIRunner {
 
     private static func buildDoctorReport(requestedPath: String?, currentDirectoryPath: String) async -> CLIDoctorResponse {
         let ctx = await loadDiagnosticsContext(requestedPath: requestedPath, currentDirectoryPath: currentDirectoryPath)
-        return MCPDiagnosticsService().runDoctor(
+        let rawReport = MCPDiagnosticsService().runDoctor(
             servers: ctx.servers,
             globalServerIds: ctx.globalSelection.enabledMCPServerIds,
             skills: ctx.skills,
@@ -1316,6 +1511,11 @@ public enum CLIRunner {
             projects: ctx.projects,
             plugins: ctx.plugins,
             globalPluginIds: ctx.globalSelection.enabledPluginIds
+        )
+        return normalizeDoctorReport(
+            rawReport,
+            corruptDomains: ctx.corruptDomains,
+            lastLoadError: ctx.lastLoadError
         )
     }
 
@@ -1425,7 +1625,11 @@ public enum CLIRunner {
                 guard i + 1 < args.count, !args[i + 1].hasPrefix("-") else {
                     return usageError("Missing value for '--id'.", usage: usage)
                 }
-                customId = args[i + 1]
+                let value = args[i + 1]
+                guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    return usageError("Empty value for '--id'.", usage: usage)
+                }
+                customId = value
                 i += 1
             } else if arg.hasPrefix("--id=") {
                 let value = String(arg.dropFirst("--id=".count))
@@ -1510,6 +1714,11 @@ public enum CLIRunner {
                 .filter { !$0.isEmpty }
         }
 
+        func uniquePreservingOrder(_ items: [String]) -> [String] {
+            var seen: Set<String> = []
+            return items.filter { seen.insert($0).inserted }
+        }
+
         var i = 0
         while i < args.count {
             let arg = args[i]
@@ -1524,43 +1733,71 @@ public enum CLIRunner {
                 guard i + 1 < args.count, !args[i + 1].hasPrefix("-") else {
                     return usageError("Missing value for '--project'.", usage: usage)
                 }
-                requestedPath = args[i + 1]
+                let val = args[i + 1]
+                guard !val.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    return usageError("Empty value for '--project'.", usage: usage)
+                }
+                requestedPath = val
                 i += 1
             case "--enable-mcp":
                 guard i + 1 < args.count, !args[i + 1].hasPrefix("-") else {
                     return usageError("Missing value for '--enable-mcp'.", usage: usage)
                 }
-                enableMCP.append(contentsOf: parseList(args[i + 1]))
+                let items = parseList(args[i + 1])
+                guard !items.isEmpty else {
+                    return usageError("Empty value for '--enable-mcp'.", usage: usage)
+                }
+                enableMCP.append(contentsOf: items)
                 i += 1
             case "--disable-mcp":
                 guard i + 1 < args.count, !args[i + 1].hasPrefix("-") else {
                     return usageError("Missing value for '--disable-mcp'.", usage: usage)
                 }
-                disableMCP.append(contentsOf: parseList(args[i + 1]))
+                let items = parseList(args[i + 1])
+                guard !items.isEmpty else {
+                    return usageError("Empty value for '--disable-mcp'.", usage: usage)
+                }
+                disableMCP.append(contentsOf: items)
                 i += 1
             case "--enable-skill":
                 guard i + 1 < args.count, !args[i + 1].hasPrefix("-") else {
                     return usageError("Missing value for '--enable-skill'.", usage: usage)
                 }
-                enableSkill.append(contentsOf: parseList(args[i + 1]))
+                let items = parseList(args[i + 1])
+                guard !items.isEmpty else {
+                    return usageError("Empty value for '--enable-skill'.", usage: usage)
+                }
+                enableSkill.append(contentsOf: items)
                 i += 1
             case "--disable-skill":
                 guard i + 1 < args.count, !args[i + 1].hasPrefix("-") else {
                     return usageError("Missing value for '--disable-skill'.", usage: usage)
                 }
-                disableSkill.append(contentsOf: parseList(args[i + 1]))
+                let items = parseList(args[i + 1])
+                guard !items.isEmpty else {
+                    return usageError("Empty value for '--disable-skill'.", usage: usage)
+                }
+                disableSkill.append(contentsOf: items)
                 i += 1
             case "--enable-plugin":
                 guard i + 1 < args.count, !args[i + 1].hasPrefix("-") else {
                     return usageError("Missing value for '--enable-plugin'.", usage: usage)
                 }
-                enablePlugin.append(contentsOf: parseList(args[i + 1]))
+                let items = parseList(args[i + 1])
+                guard !items.isEmpty else {
+                    return usageError("Empty value for '--enable-plugin'.", usage: usage)
+                }
+                enablePlugin.append(contentsOf: items)
                 i += 1
             case "--disable-plugin":
                 guard i + 1 < args.count, !args[i + 1].hasPrefix("-") else {
                     return usageError("Missing value for '--disable-plugin'.", usage: usage)
                 }
-                disablePlugin.append(contentsOf: parseList(args[i + 1]))
+                let items = parseList(args[i + 1])
+                guard !items.isEmpty else {
+                    return usageError("Empty value for '--disable-plugin'.", usage: usage)
+                }
+                disablePlugin.append(contentsOf: items)
                 i += 1
             default:
                 if arg.hasPrefix("--project=") {
@@ -1570,17 +1807,41 @@ public enum CLIRunner {
                     }
                     requestedPath = val
                 } else if arg.hasPrefix("--enable-mcp=") {
-                    enableMCP.append(contentsOf: parseList(String(arg.dropFirst("--enable-mcp=".count))))
+                    let items = parseList(String(arg.dropFirst("--enable-mcp=".count)))
+                    guard !items.isEmpty else {
+                        return usageError("Empty value for '--enable-mcp='.", usage: usage)
+                    }
+                    enableMCP.append(contentsOf: items)
                 } else if arg.hasPrefix("--disable-mcp=") {
-                    disableMCP.append(contentsOf: parseList(String(arg.dropFirst("--disable-mcp=".count))))
+                    let items = parseList(String(arg.dropFirst("--disable-mcp=".count)))
+                    guard !items.isEmpty else {
+                        return usageError("Empty value for '--disable-mcp='.", usage: usage)
+                    }
+                    disableMCP.append(contentsOf: items)
                 } else if arg.hasPrefix("--enable-skill=") {
-                    enableSkill.append(contentsOf: parseList(String(arg.dropFirst("--enable-skill=".count))))
+                    let items = parseList(String(arg.dropFirst("--enable-skill=".count)))
+                    guard !items.isEmpty else {
+                        return usageError("Empty value for '--enable-skill='.", usage: usage)
+                    }
+                    enableSkill.append(contentsOf: items)
                 } else if arg.hasPrefix("--disable-skill=") {
-                    disableSkill.append(contentsOf: parseList(String(arg.dropFirst("--disable-skill=".count))))
+                    let items = parseList(String(arg.dropFirst("--disable-skill=".count)))
+                    guard !items.isEmpty else {
+                        return usageError("Empty value for '--disable-skill='.", usage: usage)
+                    }
+                    disableSkill.append(contentsOf: items)
                 } else if arg.hasPrefix("--enable-plugin=") {
-                    enablePlugin.append(contentsOf: parseList(String(arg.dropFirst("--enable-plugin=".count))))
+                    let items = parseList(String(arg.dropFirst("--enable-plugin=".count)))
+                    guard !items.isEmpty else {
+                        return usageError("Empty value for '--enable-plugin='.", usage: usage)
+                    }
+                    enablePlugin.append(contentsOf: items)
                 } else if arg.hasPrefix("--disable-plugin=") {
-                    disablePlugin.append(contentsOf: parseList(String(arg.dropFirst("--disable-plugin=".count))))
+                    let items = parseList(String(arg.dropFirst("--disable-plugin=".count)))
+                    guard !items.isEmpty else {
+                        return usageError("Empty value for '--disable-plugin='.", usage: usage)
+                    }
+                    disablePlugin.append(contentsOf: items)
                 } else if arg.hasPrefix("-") {
                     return usageError("Unknown flag '\(arg)'.", usage: usage)
                 } else {
@@ -1588,6 +1849,28 @@ public enum CLIRunner {
                 }
             }
             i += 1
+        }
+
+        if isGlobal && requestedPath != nil {
+            return usageError("Cannot combine '--global' with '--project'. Specify only one target scope.", usage: usage)
+        }
+
+        enableMCP = uniquePreservingOrder(enableMCP)
+        disableMCP = uniquePreservingOrder(disableMCP)
+        enableSkill = uniquePreservingOrder(enableSkill)
+        disableSkill = uniquePreservingOrder(disableSkill)
+        enablePlugin = uniquePreservingOrder(enablePlugin)
+        disablePlugin = uniquePreservingOrder(disablePlugin)
+
+        var conflictingIds: [String] = []
+        conflictingIds.append(contentsOf: enableMCP.filter { disableMCP.contains($0) }.map { "mcp:\($0)" })
+        conflictingIds.append(contentsOf: enableSkill.filter { disableSkill.contains($0) }.map { "skill:\($0)" })
+        conflictingIds.append(contentsOf: enablePlugin.filter { disablePlugin.contains($0) }.map { "plugin:\($0)" })
+        if !conflictingIds.isEmpty {
+            return usageError(
+                "Cannot both enable and disable the same resource ID(s): \(conflictingIds.joined(separator: ", ")).",
+                usage: usage
+            )
         }
 
         let hasAnyMutation = !enableMCP.isEmpty || !disableMCP.isEmpty
@@ -1601,13 +1884,24 @@ public enum CLIRunner {
             )
         }
 
+        let fm = FileManager.default
+        let targetRawPath = isGlobal ? nil : resolveCLIPath(requestedPath, relativeTo: currentDirectoryPath)
+        if let targetRawPath {
+            var isDir: ObjCBool = false
+            let exists = fm.fileExists(atPath: targetRawPath, isDirectory: &isDir)
+            guard exists && isDir.boolValue else {
+                let errMsg = exists
+                    ? "Project path is not a directory: \(targetRawPath)"
+                    : "Project directory does not exist: \(targetRawPath)"
+                return CLIExecutionResult(exitCode: 1, stderr: "Error: \(errMsg)")
+            }
+        }
+
         let vault = VaultService()
         await vault.initializeVaultIfNeeded()
         let syncEngine = SyncEngine()
         let skillScanner = SkillScannerService()
         let pluginScanner = PluginScannerService()
-
-        let targetRawPath = isGlobal ? nil : resolveCLIPath(requestedPath, relativeTo: currentDirectoryPath)
         var projects = await vault.loadSavedProjectsWithoutTCC(allowingCWD: targetRawPath)
         let safeProjects = projects.filter { canSafelyScanProject($0.path, allowingCWD: targetRawPath) }
         let (allServers, _) = await vault.scanAndIngestServers(projects: safeProjects)
@@ -1728,7 +2022,6 @@ public enum CLIRunner {
             let effectiveDisableMCP = validDisableMCP + autoDisabledMCPs.filter { !validDisableMCP.contains($0) }
             let requiresReload = !effectiveEnableMCP.isEmpty || !effectiveDisableMCP.isEmpty || touchedMCPViaPlugin
 
-            await vault.saveGlobalSelection(selection)
             do {
                 try await syncEngine.syncGlobalConfig(
                     servers: allServers,
@@ -1738,6 +2031,7 @@ public enum CLIRunner {
                 )
                 try await syncEngine.syncGlobalSkills(allSkills: allSkills, enabledSkillIds: selection.enabledSkillIds)
                 try await syncEngine.syncGlobalPlugins(allPlugins: allPlugins, enabledPluginIds: selection.enabledPluginIds)
+                try await vault.saveGlobalSelectionThrowing(selection)
             } catch {
                 return CLIExecutionResult(exitCode: 1, stderr: "Global sync error: \(error.localizedDescription)")
             }
@@ -1775,6 +2069,15 @@ public enum CLIRunner {
             let rawPath = targetRawPath ?? resolveCLIPath(nil, relativeTo: currentDirectoryPath)
             let (resolvedProject, isExistingInList) = resolveOrCreateProject(for: rawPath, in: projects)
             var targetProject = resolvedProject
+
+            var targetIsDir: ObjCBool = false
+            let targetExists = fm.fileExists(atPath: targetProject.path, isDirectory: &targetIsDir)
+            guard targetExists && targetIsDir.boolValue else {
+                let errMsg = targetExists
+                    ? "Project path is not a directory: \(targetProject.path)"
+                    : "Project directory does not exist: \(targetProject.path)"
+                return CLIExecutionResult(exitCode: 1, stderr: "Error: \(errMsg)")
+            }
 
             // Also respect local skills in <project>/.agents/skills when disabling/enabling
             let localSkillIds = Set(skillScanner.scanProjectLocalSkills(projectPath: targetProject.path).map(\.id))
@@ -1824,7 +2127,6 @@ public enum CLIRunner {
                 projects.sort { $0.name.lowercased() < $1.name.lowercased() }
             }
 
-            await vault.saveProjects(projects)
             do {
                 try await syncEngine.syncProject(
                     project: targetProject,
@@ -1832,6 +2134,7 @@ public enum CLIRunner {
                     allSkills: allSkills,
                     allPlugins: allPlugins
                 )
+                try await vault.saveProjectsThrowing(projects)
             } catch {
                 return CLIExecutionResult(exitCode: 1, stderr: "Project sync error: \(error.localizedDescription)")
             }
@@ -1901,15 +2204,27 @@ public enum CLIRunner {
                 guard i + 1 < args.count, !args[i + 1].hasPrefix("-") else {
                     return usageError("Missing value for '--format'.", usage: usage)
                 }
-                format = args[i + 1].lowercased()
+                let val = args[i + 1].trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !val.isEmpty else {
+                    return usageError("Empty value for '--format'.", usage: usage)
+                }
+                format = val.lowercased()
                 i += 1
             } else if arg.hasPrefix("--format=") {
-                format = String(arg.dropFirst("--format=".count)).lowercased()
+                let val = String(arg.dropFirst("--format=".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !val.isEmpty else {
+                    return usageError("Empty value for '--format='.", usage: usage)
+                }
+                format = val.lowercased()
             } else if arg == "--project" {
                 guard i + 1 < args.count, !args[i + 1].hasPrefix("-") else {
                     return usageError("Missing value for '--project'.", usage: usage)
                 }
-                requestedPath = args[i + 1]
+                let val = args[i + 1]
+                guard !val.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    return usageError("Empty value for '--project'.", usage: usage)
+                }
+                requestedPath = val
                 i += 1
             } else if arg.hasPrefix("--project=") {
                 let val = String(arg.dropFirst("--project=".count))
@@ -1987,6 +2302,32 @@ public enum CLIRunner {
     }
 
     // MARK: - Subcommand: install-app
+    internal static func validateSourceAppBundle(
+        at bundleURL: URL,
+        requireInfoPlist: Bool = !PathConstants.isRunningUnderTests,
+        fileManager fm: FileManager = .default
+    ) -> String? {
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: bundleURL.path, isDirectory: &isDir), isDir.boolValue else {
+            return "Source app bundle does not exist at '\(bundleURL.path)'."
+        }
+        guard bundleURL.pathExtension.lowercased() == "app" else {
+            return "Source path '\(bundleURL.path)' is not an .app bundle."
+        }
+        let executableURL = bundleURL.appendingPathComponent("Contents/MacOS/agymg")
+        guard fm.isExecutableFile(atPath: executableURL.path) else {
+            return "Source app bundle '\(bundleURL.path)' is missing executable Contents/MacOS/agymg."
+        }
+        if requireInfoPlist {
+            let infoPlistURL = bundleURL.appendingPathComponent("Contents/Info.plist")
+            var plistIsDir: ObjCBool = false
+            guard fm.fileExists(atPath: infoPlistURL.path, isDirectory: &plistIsDir), !plistIsDir.boolValue else {
+                return "Source app bundle '\(bundleURL.path)' is missing Contents/Info.plist."
+            }
+        }
+        return nil
+    }
+
     private static func handleInstallApp(args: [String], currentDirectoryPath: String) -> CLIExecutionResult {
         let usage = "agymg install-app [--dest <dir>] [--source <path>]"
         var customDestDir: String? = nil
@@ -2001,7 +2342,11 @@ public enum CLIRunner {
                 guard i + 1 < args.count, !args[i + 1].hasPrefix("-") else {
                     return usageError("Missing value for '--dest'.", usage: usage)
                 }
-                customDestDir = args[i + 1]
+                let val = args[i + 1]
+                guard !val.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    return usageError("Empty value for '--dest'.", usage: usage)
+                }
+                customDestDir = val
                 i += 1
             } else if arg.hasPrefix("--dest=") {
                 let val = String(arg.dropFirst("--dest=".count))
@@ -2013,7 +2358,11 @@ public enum CLIRunner {
                 guard i + 1 < args.count, !args[i + 1].hasPrefix("-") else {
                     return usageError("Missing value for '--source'.", usage: usage)
                 }
-                customSourceApp = args[i + 1]
+                let val = args[i + 1]
+                guard !val.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    return usageError("Empty value for '--source'.", usage: usage)
+                }
+                customSourceApp = val
                 i += 1
             } else if arg.hasPrefix("--source=") {
                 let val = String(arg.dropFirst("--source=".count))
@@ -2030,48 +2379,50 @@ public enum CLIRunner {
         }
 
         let fm = FileManager.default
-        var candidateSources: [URL] = []
+        let sourceApp: URL
         if let customSourceApp, !customSourceApp.isEmpty {
-            let explicitURL = URL(fileURLWithPath: customSourceApp)
-            var isDir: ObjCBool = false
-            guard fm.fileExists(atPath: explicitURL.path, isDirectory: &isDir), isDir.boolValue else {
-                return CLIExecutionResult(exitCode: 1, stderr: "Source app bundle does not exist at '\(explicitURL.path)'.")
+            let resolvedSource = resolveCLIPath(customSourceApp, relativeTo: currentDirectoryPath)
+            let explicitURL = URL(fileURLWithPath: resolvedSource, isDirectory: true)
+            if let validationError = validateSourceAppBundle(at: explicitURL, fileManager: fm) {
+                return CLIExecutionResult(exitCode: 1, stderr: validationError)
             }
-            candidateSources.append(explicitURL)
-        } else if Bundle.main.bundleURL.pathExtension == "app" {
-            candidateSources.append(Bundle.main.bundleURL)
-        }
-        if let execURL = Bundle.main.executableURL?.resolvingSymlinksInPath() {
-            let maybeApp = execURL
-                .deletingLastPathComponent()
-                .deletingLastPathComponent()
-                .deletingLastPathComponent()
-            if maybeApp.pathExtension == "app" {
-                candidateSources.append(maybeApp)
+            sourceApp = explicitURL
+        } else {
+            var candidateSources: [URL] = []
+            if Bundle.main.bundleURL.pathExtension == "app" {
+                candidateSources.append(Bundle.main.bundleURL)
             }
-            let siblingLibexec = execURL
-                .deletingLastPathComponent()
-                .deletingLastPathComponent()
-                .appendingPathComponent("libexec/agymg.app")
-            candidateSources.append(siblingLibexec)
-        }
-        candidateSources.append(URL(fileURLWithPath: "/opt/homebrew/opt/agymg/libexec/agymg.app"))
-        candidateSources.append(URL(fileURLWithPath: "/usr/local/opt/agymg/libexec/agymg.app"))
-        candidateSources.append(URL(fileURLWithPath: currentDirectoryPath).appendingPathComponent("agymg.app"))
+            if let execURL = Bundle.main.executableURL?.resolvingSymlinksInPath() {
+                let maybeApp = execURL
+                    .deletingLastPathComponent()
+                    .deletingLastPathComponent()
+                    .deletingLastPathComponent()
+                if maybeApp.pathExtension == "app" {
+                    candidateSources.append(maybeApp)
+                }
+                let siblingLibexec = execURL
+                    .deletingLastPathComponent()
+                    .deletingLastPathComponent()
+                    .appendingPathComponent("libexec/agymg.app")
+                candidateSources.append(siblingLibexec)
+            }
+            candidateSources.append(URL(fileURLWithPath: "/opt/homebrew/opt/agymg/libexec/agymg.app"))
+            candidateSources.append(URL(fileURLWithPath: "/usr/local/opt/agymg/libexec/agymg.app"))
+            candidateSources.append(URL(fileURLWithPath: currentDirectoryPath).appendingPathComponent("agymg.app"))
 
-        guard let sourceApp = candidateSources.first(where: { url in
-            var isDir: ObjCBool = false
-            return fm.fileExists(atPath: url.path, isDirectory: &isDir) && isDir.boolValue
-        }) else {
-            return CLIExecutionResult(
-                exitCode: 1,
-                stderr: "Could not locate packaged agymg.app bundle. Run './Scripts/package_app.sh release' first or reinstall via Homebrew."
-            )
+            guard let found = candidateSources.first(where: { validateSourceAppBundle(at: $0, fileManager: fm) == nil }) else {
+                return CLIExecutionResult(
+                    exitCode: 1,
+                    stderr: "Could not locate packaged agymg.app bundle. Run './Scripts/package_app.sh release' first or reinstall via Homebrew."
+                )
+            }
+            sourceApp = found
         }
 
         let destDirURL: URL
         if let customDestDir, !customDestDir.isEmpty {
-            destDirURL = URL(fileURLWithPath: customDestDir, isDirectory: true)
+            let resolvedDest = resolveCLIPath(customDestDir, relativeTo: currentDirectoryPath)
+            destDirURL = URL(fileURLWithPath: resolvedDest, isDirectory: true)
         } else if fm.isWritableFile(atPath: "/Applications") {
             destDirURL = URL(fileURLWithPath: "/Applications", isDirectory: true)
         } else {
@@ -2086,10 +2437,11 @@ public enum CLIRunner {
 
         let destAppURL = destDirURL.appendingPathComponent("agymg.app", isDirectory: true)
         let destBinaryURL = destAppURL.appendingPathComponent("Contents/MacOS/agymg")
+        let allowLiveSystemSideEffects = !PathConstants.isRunningUnderTests && !PathConstants.hasEnvironmentOverride && customDestDir == nil
 
         if sourceApp.resolvingSymlinksInPath().path == destAppURL.resolvingSymlinksInPath().path {
             var outputLines = ["agymg.app is already installed at \(destAppURL.path)"]
-            if !PathConstants.isRunningUnderTests && customDestDir == nil {
+            if allowLiveSystemSideEffects {
                 if let linked = ensureCLISymlink(to: destBinaryURL) {
                     outputLines.append("CLI symlink: \(linked.path) -> \(destBinaryURL.path)")
                 }
@@ -2097,69 +2449,127 @@ public enum CLIRunner {
             return CLIExecutionResult(exitCode: 0, stdout: outputLines.joined(separator: "\n"))
         }
 
-        // Gracefully stop any running GUI instance before replacing the app bundle (never kills this CLI process).
-        if !PathConstants.isRunningUnderTests {
-            stopRunningGUIInstances()
-        }
-
-        if fm.fileExists(atPath: destAppURL.path) {
-            do {
-                try fm.removeItem(at: destAppURL)
-            } catch {
-                return CLIExecutionResult(exitCode: 1, stderr: "Failed to replace existing '\(destAppURL.path)': \(error.localizedDescription)")
+        // Stage copy and codesign verification into a temporary sibling bundle BEFORE replacing destAppURL.
+        let stageAppURL = destDirURL.appendingPathComponent(".agymg_install_stage_\(UUID().uuidString).app", isDirectory: true)
+        defer {
+            if fm.fileExists(atPath: stageAppURL.path) {
+                try? fm.removeItem(at: stageAppURL)
             }
         }
 
         let ditto = Process()
+        let dittoErrPipe = Pipe()
         ditto.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
-        ditto.arguments = [sourceApp.path, destAppURL.path]
+        ditto.arguments = [sourceApp.path, stageAppURL.path]
+        ditto.standardOutput = FileHandle.nullDevice
+        ditto.standardError = dittoErrPipe
         do {
             try ditto.run()
             ditto.waitUntilExit()
             if ditto.terminationStatus != 0 {
-                return CLIExecutionResult(exitCode: ditto.terminationStatus, stderr: "ditto failed while copying agymg.app to \(destAppURL.path)")
+                let errData = dittoErrPipe.fileHandleForReading.readDataToEndOfFile()
+                let errText = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let suffix = errText.isEmpty ? "" : ": \(errText)"
+                return CLIExecutionResult(exitCode: ditto.terminationStatus, stderr: "ditto failed while staging agymg.app for \(destAppURL.path)\(suffix)")
             }
         } catch {
             return CLIExecutionResult(exitCode: 1, stderr: "Failed to copy agymg.app: \(error.localizedDescription)")
         }
 
-        let infoPlistPath = destAppURL.appendingPathComponent("Contents/Info.plist").path
+        let infoPlistPath = stageAppURL.appendingPathComponent("Contents/Info.plist").path
         if fm.fileExists(atPath: infoPlistPath) {
             let verify = Process()
             verify.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
-            verify.arguments = ["--verify", "--deep", "--strict", destAppURL.path]
-            verify.standardOutput = Pipe()
-            verify.standardError = Pipe()
-            try? verify.run()
-            verify.waitUntilExit()
+            verify.arguments = ["--verify", "--deep", "--strict", stageAppURL.path]
+            verify.standardOutput = FileHandle.nullDevice
+            verify.standardError = FileHandle.nullDevice
+            do {
+                try verify.run()
+                verify.waitUntilExit()
+            } catch {
+                return CLIExecutionResult(exitCode: 1, stderr: "Failed to run codesign verification on staged agymg.app: \(error.localizedDescription)")
+            }
             if verify.terminationStatus != 0 {
                 // Clear extended attributes BEFORE re-signing (never after).
                 let xattr = Process()
                 xattr.executableURL = URL(fileURLWithPath: "/usr/bin/xattr")
-                xattr.arguments = ["-cr", destAppURL.path]
-                xattr.standardOutput = Pipe()
-                xattr.standardError = Pipe()
+                xattr.arguments = ["-cr", stageAppURL.path]
+                xattr.standardOutput = FileHandle.nullDevice
+                xattr.standardError = FileHandle.nullDevice
                 try? xattr.run()
                 xattr.waitUntilExit()
 
                 let resign = Process()
+                let resignErrPipe = Pipe()
                 resign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
                 resign.arguments = [
                     "--force", "--deep",
                     "-i", "com.nikolastanojevic.agymg",
                     "-r", "=designated => identifier \"com.nikolastanojevic.agymg\"",
                     "-s", "-",
-                    destAppURL.path
+                    stageAppURL.path
                 ]
-                resign.standardOutput = Pipe()
-                resign.standardError = Pipe()
-                try? resign.run()
-                resign.waitUntilExit()
+                resign.standardOutput = FileHandle.nullDevice
+                resign.standardError = resignErrPipe
+                do {
+                    try resign.run()
+                    resign.waitUntilExit()
+                } catch {
+                    return CLIExecutionResult(exitCode: 1, stderr: "Failed to execute codesign re-sign: \(error.localizedDescription)")
+                }
+                guard resign.terminationStatus == 0 else {
+                    let errData = resignErrPipe.fileHandleForReading.readDataToEndOfFile()
+                    let errText = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let detail = errText.isEmpty ? "exit code \(resign.terminationStatus)" : errText
+                    return CLIExecutionResult(exitCode: 1, stderr: "codesign re-sign failed for staged agymg.app: \(detail)")
+                }
+
+                let postVerify = Process()
+                postVerify.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+                postVerify.arguments = ["--verify", "--deep", "--strict", stageAppURL.path]
+                postVerify.standardOutput = FileHandle.nullDevice
+                postVerify.standardError = FileHandle.nullDevice
+                do {
+                    try postVerify.run()
+                    postVerify.waitUntilExit()
+                } catch {
+                    return CLIExecutionResult(exitCode: 1, stderr: "Failed to verify re-signed agymg.app: \(error.localizedDescription)")
+                }
+                guard postVerify.terminationStatus == 0 else {
+                    return CLIExecutionResult(exitCode: 1, stderr: "codesign verification failed after re-signing staged agymg.app (exit code \(postVerify.terminationStatus)).")
+                }
             }
         }
 
+        // Gracefully stop any running GUI instance only right before swapping the live bundle.
+        if allowLiveSystemSideEffects {
+            stopRunningGUIInstances()
+        }
+
+        do {
+            if fm.fileExists(atPath: destAppURL.path) {
+                do {
+                    _ = try fm.replaceItemAt(destAppURL, withItemAt: stageAppURL, backupItemName: nil, options: [])
+                } catch {
+                    let backupURL = destDirURL.appendingPathComponent(".agymg_backup_\(UUID().uuidString).app", isDirectory: true)
+                    try fm.moveItem(at: destAppURL, to: backupURL)
+                    do {
+                        try fm.moveItem(at: stageAppURL, to: destAppURL)
+                        try? fm.removeItem(at: backupURL)
+                    } catch let swapError {
+                        try? fm.moveItem(at: backupURL, to: destAppURL)
+                        throw swapError
+                    }
+                }
+            } else {
+                try fm.moveItem(at: stageAppURL, to: destAppURL)
+            }
+        } catch {
+            return CLIExecutionResult(exitCode: 1, stderr: "Failed to install staged agymg.app to '\(destAppURL.path)': \(error.localizedDescription)")
+        }
+
         var outputLines = ["Installed agymg.app to \(destAppURL.path)"]
-        if !PathConstants.isRunningUnderTests && customDestDir == nil {
+        if allowLiveSystemSideEffects {
             if let linked = ensureCLISymlink(to: destBinaryURL) {
                 outputLines.append("Linked CLI binary: \(linked.path) -> \(destBinaryURL.path)")
             }
@@ -2292,12 +2702,8 @@ public enum CLIRunner {
             )
         }
 
-        if !PathConstants.isRunningUnderTests {
-            let selfPID = ProcessInfo.processInfo.processIdentifier
-            let runningApps = NSRunningApplication.runningApplications(withBundleIdentifier: "com.nikolastanojevic.agymg")
-            for app in runningApps where app.processIdentifier != selfPID {
-                _ = app.terminate()
-            }
+        if !PathConstants.isRunningUnderTests && !PathConstants.hasEnvironmentOverride {
+            stopRunningGUIInstances()
         }
 
         var projects: [ProjectProfile] = []
@@ -2606,7 +3012,7 @@ public enum CLIRunner {
         source: String,
         didMutateVault: Bool
     ) {
-        guard !PathConstants.isRunningUnderTests else { return }
+        guard !PathConstants.isRunningUnderTests && !PathConstants.hasEnvironmentOverride else { return }
         var userInfo: [String: String] = [
             "projectPath": projectPath,
             "source": source,
