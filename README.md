@@ -61,7 +61,7 @@ Running **Claude Code** alongside **Antigravity** on the same Mac quickly turns 
 Compiles a native release binary locally on your Mac and signs `agymg.app` ad-hoc—**zero `com.apple.quarantine` Gatekeeper popups** without needing a paid Apple Developer certificate:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/stankela16/agymg/v1.0.1/Scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/stankela16/agymg/v2.0.0/Scripts/install.sh | bash
 ```
 
 This installs `/Applications/agymg.app` and links the `agymg` CLI into `~/.local/bin/agymg` or `/opt/homebrew/bin/agymg` (without overwriting an existing Homebrew formula symlink).
@@ -104,10 +104,10 @@ Curious what `agymg` actually writes to disk—or want to wire up the same cross
 ```text
 ~/Projects/acme-web/
 ├── .gitignore                    # Updated only when .git exists AND project MCPs are enabled
-├── .git/info/exclude             # Keeps symlinked .claude/skills entries out of `git status`
+├── .git/info/exclude             # Keeps managed skills/plugins & .claude/skills symlinks out of `git status`
 ├── .agents/                      # ← Read by Antigravity
 │   ├── skills/
-│   │   └── react-perf -> ~/.gemini/manager-vault/skills/react-perf
+│   │   └── react-perf/           # Workspace-local managed copy (.agymg-managed) synced from Master Vault
 │   └── plugins/
 │       └── agy-manager/          # Local plugin wrapper required by Antigravity for per-repo MCP
 │           ├── plugin.json
@@ -166,7 +166,7 @@ Simultaneously, `agymg` updates only the `mcpServers` map under the matching pro
 }
 ```
 
-And because both `.agents/skills/react-perf` and `.claude/skills/react-perf` are **POSIX symlinks** pointing to `~/.gemini/manager-vault/skills/react-perf`, editing `SKILL.md` once updates both agents immediately.
+ Antigravity receives a workspace-local managed copy under `.agents/skills/react-perf` (since Antigravity rejects symlinks escaping the workspace root) while `.claude/skills/react-perf` is a **POSIX symlink** pointing to `~/.gemini/manager-vault/skills/react-perf`—keeping both agents synchronized from one canonical `SKILL.md`.
 
 ---
 
@@ -180,8 +180,9 @@ And because both `.agents/skills/react-perf` and `.claude/skills/react-perf` are
 | `~/.gemini/config/skills/` & `~/.claude/skills/` | Pre-existing and newly created global skill folders (older than 30s) are adopted into `~/.gemini/manager-vault/skills/<id>/` and replaced with POSIX symlinks so both agents share one copy. Running `agymg uninstall --restore` converts them back into standalone physical folders. |
 | `~/.gemini/config/mcp_config.json` | Writes `mcpServers` (`0600` permissions) with `"disabled": false` for globally enabled servers and `"disabled": true` for catalog-only servers, preserving unrelated top-level keys. |
 | `~/.claude.json` | Updates user-scope `mcpServers` and `projects["<repo>"].mcpServers` while preserving existing file permissions and all other keys. Never sets `hasTrustDialogAccepted` or `enableAllProjectMcpServers`, and never overwrites a physical `~/.claude/CLAUDE.md`. |
+| `~/.config/opencode/opencode.json` | Touched **only** when `~/.config/opencode/` exists; syncs globally enabled MCP servers while preserving unrelated keys and unmanaged MCP entries. |
 | `<repo>/.agents/plugins/agy-manager/` | Created (`0600` `mcp_config.json`) **only** when a registered project has at least one project-scoped MCP server enabled; removed when project MCPs are disabled. |
-| `<repo>/.gitignore` & `<repo>/.git/info/exclude` | Appends `.agents/plugins/agy-manager/` to `.gitignore` **only** when `<repo>/.git` exists **and** at least one project MCP server is enabled. Symlinked `.claude/skills/<id>` entries are recorded in local `.git/info/exclude` so `git status` remains clean without modifying `.gitignore`. |
+| `<repo>/.gitignore` & `<git-common-dir>/info/exclude` | Appends `.agents/plugins/agy-manager/` to `.gitignore` **only** when `<repo>/.git` exists **and** at least one project MCP server is enabled. Managed `.agents/skills/`, `.agents/plugins/`, and symlinked `.claude/skills/<id>` entries are recorded in local `info/exclude` (including git worktrees and submodules) so `git status` remains clean. |
 | `~/.claude/hooks/mcp-oauth-headers.py` | Installed and referenced via `"headersHelper"` **only** when an enabled remote HTTP MCP server has an existing OAuth token entry in `~/.gemini/antigravity/mcp_oauth_tokens.json` and no static `Authorization` header. |
 | `~/.claude/projects/` & Antigravity `brain/` *(read-only)* | Scanned read-only over a rolling 30-day window (with incremental `mtime` + file-size caching) to compute local **Context Health** and invocation counts (`0x` / `Nx`). Never modified, never uploaded. |
 
@@ -195,9 +196,9 @@ And because both `.agents/skills/react-perf` and `.claude/skills/react-perf` are
 - **Zero-Config First-Run Bootstrap**: Automatically imports existing MCP servers and skills from both Claude Code (`~/.claude.json`, `~/.claude/skills/`) and Antigravity (`~/.gemini/config/mcp_config.json`, `~/.gemini/config/skills/`).
 - **Global Core vs. Per-Project Isolation**: Keep universal tools (e.g., `github`) in **Global Core** while isolating domain-specific MCPs (`stripe`, `supabase`, `playwright`) to the repositories that actually need them.
 - **Context Health & 30-Day Usage Audit**: Scores each workspace as **Clean**, **Heavy**, or **Bloated** based on estimated Antigravity vs. Claude Code always-on token footprint and real 30-day invocation counts parsed locally from your session transcripts. Surface dormant (`0x`) tools at a glance, prune unused project tools with **Disable Dormant**, or demote over-broad global tools with **Used Projects Only**.
-- **Menubar Quick Popover**: Detects your active IDE workspace automatically, shows live **Context Health** and `0x`/`Nx` usage badges, surfaces stack-aware recommendations (`package.json`, `Package.swift`, `pyproject.toml`, `Cargo.toml`, `supabase/`), and lets you toggle project or `GLOBAL` resources (with inline **Undo** and **Move to Project-only**) without leaving your editor.
+- **Menubar Popover, Live Agent Pulse & Quick-Switcher (`⌃⌥A`)**: Detects your active IDE workspace automatically, monitors live Claude Code / Antigravity / OpenCode session activity (`Running`, `Waiting for Approval`, `Completed`), surfaces stack-aware recommendations and guardrail drift alerts, and lets you toggle resources from anywhere via the global Quick-Switcher HUD (`⌃⌥A` or `⌘K`).
 - **Git & Secret Safety Audits**: Protects `.agents/plugins/agy-manager/` in `.gitignore` when writing project MCP manifests and enforces `0600` owner-only permissions on generated credential configs.
-- **Live External Change Adoption**: Runs a lightweight 15-second reconciliation check so tools added via `claude mcp add`, `agy mcp`, or newly created skill folders are adopted back into your Vault seamlessly.
+- **Event-Driven External Change Adoption**: Uses debounced kernel file-system watchers (`DispatchSourceFileSystemObject`, zero idle polling) across Vault, Antigravity, Claude Code, `~/.agents/skills/`, and OpenCode paths so tools added via `claude mcp add`, `agy mcp`, or newly created skill folders are adopted into your Vault seamlessly.
 - **Automatic & Manual Config Backups**: Before `agymg` touches any external config file for the first time, it snapshots your existing `.claude.json` and `mcp_config.json` into `~/.gemini/manager-vault/backups/snapshot-<timestamp>/` (retaining up to 10 snapshots while always preserving your initial `pre-first-sync` backup, plus one-click manual backups in **Settings → Master Vault**).
 
 ---
@@ -207,17 +208,25 @@ And because both `.agents/skills/react-perf` and `.claude/skills/react-perf` are
 Every installation includes the `agymg` CLI for terminal workflows, scripts, and agent hooks:
 
 ```bash
-# Compact workspace summary + smart Vault recommendations
-agymg brief --project ~/Projects/acme-web
+# Quick status overview, resource inventory, and proactive guardrail audit
+agymg status --project ~/Projects/acme-web
+agymg list mcps --project .
+agymg health --project . --fix
 
-# Machine-readable JSON state for scripts or custom skills
+# Compact workspace summary + smart Vault recommendations (human or JSON)
+agymg brief --project ~/Projects/acme-web
 agymg brief --project . --json
 
-# Enable or disable Vault resources for a specific project (syncs manifests & symlinks immediately)
+# Enable or disable Vault resources for a specific project (syncs manifests & skills immediately)
 agymg set --project . --enable-mcp playwright --enable-skill react-perf
 
-# Enable or disable Vault resources globally across all workspaces
+# Enable or disable Vault resources globally across all workspaces, or force a full sync
 agymg set --global --disable-mcp linear
+agymg sync
+
+# Import a SKILL.md folder or GitHub URL directly into the Master Vault, or run deep diagnostics
+agymg import-skill https://github.com/vercel-labs/agent-skills/tree/main/skills/react-best-practices
+agymg doctor --project .
 
 # Copy agymg.app into /Applications (used after `brew install stankela16/tap/agymg`)
 agymg install-app
@@ -256,15 +265,18 @@ Want Claude Code to surface missing Vault tools automatically when you open a re
 
 | Shortcut | Action |
 | :--- | :--- |
+| `⌃⌥A` / `⌘K` | Toggle Quick-Switcher HUD (system-wide hotkey customizable in Settings) |
 | `⌘0` | Open Control Center window |
-| `⌘1` – `⌘5` | Jump to Master Vault, Global Core, Plugins, Built-ins, or Sync Logs |
-| `⌘S` | Synchronize all global and project configurations to disk |
-| `⌥⌘S` | Synchronize active workspace |
-| `⌘R` | Reload system and workspace definitions from disk |
+| `⌘1` – `⌘4` | Jump to MCP Servers, Skills, Plugins, or Health & Diagnostics |
+| `⌘R` | Synchronize all global and project configurations to disk |
+| `⌥⌘R` | Synchronize active workspace |
+| `⌥⇧⌘R` | Reload system and workspace definitions from disk |
 | `⇧⌘R` | Reveal `~/.gemini/manager-vault/` in Finder |
+| `⌘I` | Import MCP server or skill (Omni-Import) |
 | `⌘N` | Create a new project workspace |
-| `⌘O` | Import an existing project folder into `agymg` |
-| `⌘F` | Filter servers, skills, or plugins |
+| `⌘O` | Open an existing project folder in `agymg` |
+| `⌥⌘I` | Toggle Inspector sidebar |
+| `⌘F` | Focus search filter |
 | `⌘,` | Open Settings |
 
 ---

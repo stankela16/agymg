@@ -47,4 +47,4 @@ No external dependencies, Ruby gems, Node packages, or paid Apple Developer cert
 - [ ] `swift test` passes 100% of suites, including new unit tests for any added behavior.
 - [ ] SwiftUI views perform zero disk I/O or JSON serialization inside `body`.
 - [ ] All UI strings, CLI output, comments, and error messages are in English and contain no hardcoded machine paths.
-- [ ] Read [`AGENTS.md`](AGENTS.md) for layout invariants (single outer `ScrollView` in `MasterVaultView` / `ProjectDetailView` and 4pt/8pt spacing grid).
+- [ ] Read [`AGENTS.md`](AGENTS.md) for layout invariants (single outer `ScrollView` in `LibraryView` / `ProjectDetailView` and 4pt/8pt spacing grid).

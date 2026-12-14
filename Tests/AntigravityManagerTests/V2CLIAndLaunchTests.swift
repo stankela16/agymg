@@ -806,6 +806,10 @@ final class V2CLIAndLaunchTests: XCTestCase {
         let installScript = try String(contentsOf: repoRoot.appendingPathComponent("Scripts/install.sh"), encoding: .utf8)
         XCTAssertTrue(installScript.contains("v2.0.0"))
 
+        let readme = try String(contentsOf: repoRoot.appendingPathComponent("README.md"), encoding: .utf8)
+        XCTAssertTrue(readme.contains("v2.0.0/Scripts/install.sh"))
+        XCTAssertFalse(readme.contains("v1.0.1/Scripts/install.sh"))
+
         let formula = try String(contentsOf: repoRoot.appendingPathComponent("Formula/agymg.rb"), encoding: .utf8)
         XCTAssertTrue(formula.contains("v2.0.0.tar.gz"))
         XCTAssertTrue(formula.contains("agymg 2.0.0"))

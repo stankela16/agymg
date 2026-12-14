@@ -73,20 +73,16 @@ DEST_APP="$DEST_APPS_DIR/agymg.app"
 
 echo "==> Installing app bundle to $DEST_APP..."
 WAS_RUNNING=0
-if pgrep -f "${DEST_APP}/Contents/MacOS/agymg(\$| -psn_)" >/dev/null 2>&1; then
+GUI_PIDS="$(pgrep -f "${DEST_APP}/Contents/MacOS/agymg(\$| -psn_)" 2>/dev/null || true)"
+if [[ -n "$GUI_PIDS" ]]; then
   WAS_RUNNING=1
-  osascript -e "tell application id \"${BUNDLE_ID}\" to quit" >/dev/null 2>&1 || true
-  for _ in {1..10}; do
+  echo "$GUI_PIDS" | xargs kill -TERM 2>/dev/null || true
+  for _ in {1..15}; do
     if ! pgrep -f "${DEST_APP}/Contents/MacOS/agymg(\$| -psn_)" >/dev/null 2>&1; then
       break
     fi
     sleep 0.2
   done
-  GUI_PIDS="$(pgrep -f "${DEST_APP}/Contents/MacOS/agymg(\$| -psn_)" 2>/dev/null || true)"
-  if [[ -n "$GUI_PIDS" ]]; then
-    echo "$GUI_PIDS" | xargs kill -TERM 2>/dev/null || true
-    sleep 0.3
-  fi
 fi
 
 rm -rf "$DEST_APP"
@@ -139,8 +135,8 @@ echo "  • App: $DEST_APP"
 echo "  • CLI: $BIN_TARGET"
 echo ""
 if [[ "$WAS_RUNNING" == "1" ]]; then
-  open "$DEST_APP"
-  echo "==> Relaunched $DEST_APP"
+  open -g "$DEST_APP"
+  echo "==> Relaunched $DEST_APP in background"
 else
   echo "Launch with: open \"$DEST_APP\""
 fi
