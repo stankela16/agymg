@@ -174,6 +174,7 @@ extension AppState {
                     againstEnabledPlugins: projects[idx].enabledPluginIds
                 )
             }
+            markProjectMutated(projects[idx].id)
             affectedProjects.append(projects[idx])
         }
 
@@ -222,6 +223,7 @@ extension AppState {
             projects[index].enabledMCPServerIds.insert(serverId)
             enabled = true
         }
+        markProjectMutated(projectId)
         triggerProjectSync(project: projects[index], debounceNanoseconds: 250_000_000)
         let name = servers.first(where: { $0.id == serverId })?.name ?? serverId
         showPopoverFeedback(
@@ -241,6 +243,7 @@ extension AppState {
             projects[index].enabledSkillIds.insert(skillId)
             enabled = true
         }
+        markProjectMutated(projectId)
         triggerProjectSync(project: projects[index], debounceNanoseconds: 250_000_000)
         let name = skills.first(where: { $0.id == skillId })?.name ?? skillId
         showPopoverFeedback(
@@ -265,6 +268,7 @@ extension AppState {
                 againstEnabledPlugins: [pluginId]
             )
         }
+        markProjectMutated(projectId)
         triggerProjectSync(project: projects[index], debounceNanoseconds: 250_000_000)
         let plugin = plugins.first(where: { $0.id == pluginId })
         let name = plugin?.name ?? pluginId
@@ -285,7 +289,15 @@ extension AppState {
     func triggerSync(debounceNanoseconds: UInt64 = 0) {
         lastLocalChangeDate = Date()
         syncDebounceTask?.cancel()
+        let token = UUID()
+        syncDebounceTaskToken = token
         syncDebounceTask = Task { [weak self] in
+            defer {
+                if self?.syncDebounceTaskToken == token {
+                    self?.syncDebounceTask = nil
+                    self?.syncDebounceTaskToken = nil
+                }
+            }
             if debounceNanoseconds > 0 {
                 do {
                     try await Task.sleep(nanoseconds: debounceNanoseconds)
@@ -300,7 +312,11 @@ extension AppState {
 
     func performGlobalSync() async {
         guard !Task.isCancelled else { return }
+        let gen = self.deletionGeneration
         markLocalWrite()
+        beginSyncOperation()
+        defer { endSyncOperation() }
+
         let startTime = CFAbsoluteTimeGetCurrent()
         let curServers = self.servers
         let curGlobalS = self.globalServerIds
@@ -310,25 +326,26 @@ extension AppState {
         let curGlobalP = self.globalPluginIds
 
         do {
-            await self.vaultService.saveGlobalSelection(GlobalSelection(
-                enabledMCPServerIds: curGlobalS,
-                enabledSkillIds: curGlobalSk,
-                enabledPluginIds: curGlobalP
-            ))
-            guard !Task.isCancelled else { return }
             try await self.syncEngine.syncGlobalConfig(
                 servers: curServers,
                 enabledIds: curGlobalS,
                 allPlugins: curPlugins,
                 enabledPluginIds: curGlobalP
             )
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, self.deletionGeneration == gen else { return }
             try await self.syncEngine.syncGlobalSkills(allSkills: curSkills, enabledSkillIds: curGlobalSk)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, self.deletionGeneration == gen else { return }
             try await self.syncEngine.syncGlobalPlugins(allPlugins: curPlugins, enabledPluginIds: curGlobalP)
+            guard !Task.isCancelled, self.deletionGeneration == gen else { return }
+
+            await self.vaultService.saveGlobalSelection(GlobalSelection(
+                enabledMCPServerIds: curGlobalS,
+                enabledSkillIds: curGlobalSk,
+                enabledPluginIds: curGlobalP
+            ))
             self.markLocalWrite()
 
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, self.deletionGeneration == gen else { return }
             let duration = CFAbsoluteTimeGetCurrent() - startTime
             self.lastSyncDate = Date()
             self.statusMessage = "Global profile synchronized"
@@ -344,9 +361,20 @@ extension AppState {
             await self.refreshDiagnostics()
             await self.refreshGuardrails()
         } catch {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, self.deletionGeneration == gen else { return }
+            let persisted = await self.vaultService.loadGlobalSelection()
+            if !Task.isCancelled && self.deletionGeneration == gen {
+                self.globalServerIds = persisted.enabledMCPServerIds
+                self.globalSkillIds = persisted.enabledSkillIds
+                self.globalPluginIds = persisted.enabledPluginIds
+            }
             let duration = CFAbsoluteTimeGetCurrent() - startTime
             self.statusMessage = "Global profile sync error: \(error.localizedDescription)"
+            self.showPopoverFeedback(
+                message: "Global sync failed",
+                detail: error.localizedDescription,
+                requiresChatReload: false
+            )
             self.logSyncEvent(
                 status: .failure,
                 category: .global,
@@ -362,7 +390,15 @@ extension AppState {
         lastLocalChangeDate = Date()
         let projectId = project.id
         projectSyncDebounceTasks[projectId]?.cancel()
+        let token = UUID()
+        projectSyncDebounceTaskTokens[projectId] = token
         projectSyncDebounceTasks[projectId] = Task { [weak self] in
+            defer {
+                if self?.projectSyncDebounceTaskTokens[projectId] == token {
+                    self?.projectSyncDebounceTasks.removeValue(forKey: projectId)
+                    self?.projectSyncDebounceTaskTokens.removeValue(forKey: projectId)
+                }
+            }
             if debounceNanoseconds > 0 {
                 do {
                     try await Task.sleep(nanoseconds: debounceNanoseconds)
@@ -378,17 +414,19 @@ extension AppState {
     func performProjectSync(projectId: String) async {
         guard !Task.isCancelled else { return }
         guard let currentProject = self.projects.first(where: { $0.id == projectId }) else { return }
+        let gen = self.deletionGeneration
+        let projectMutVersion = self.projectMutationVersions[projectId]
         markLocalWrite()
+        beginSyncOperation()
+        defer { endSyncOperation() }
+
         let startTime = CFAbsoluteTimeGetCurrent()
-        let curProjects = self.projects
         let curServers = self.servers
         let curSkills = self.skills
         let curPlugins = self.plugins
         let curGlobalP = self.globalPluginIds
 
         do {
-            await self.vaultService.saveProjects(curProjects)
-            guard !Task.isCancelled else { return }
             try await self.syncEngine.syncProject(
                 project: currentProject,
                 allServers: curServers,
@@ -396,8 +434,10 @@ extension AppState {
                 allPlugins: curPlugins,
                 globalEnabledPluginIds: curGlobalP
             )
+            guard !Task.isCancelled, self.deletionGeneration == gen else { return }
+            await self.vaultService.saveProjects(self.projects)
             self.markLocalWrite()
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, self.deletionGeneration == gen else { return }
             let duration = CFAbsoluteTimeGetCurrent() - startTime
             self.lastSyncDate = Date()
             self.statusMessage = "Synchronized project: \(currentProject.name)"
@@ -414,9 +454,26 @@ extension AppState {
             await self.refreshDiagnostics()
             await self.refreshGuardrails()
         } catch {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, self.deletionGeneration == gen else { return }
+            let savedProjects = await Task.detached(priority: .userInitiated) {
+                Self.loadPersistedProjectsOnly()
+            }.value
+            if !Task.isCancelled,
+               self.deletionGeneration == gen,
+               self.projectMutationVersions[projectId] == projectMutVersion,
+               let idx = self.projects.firstIndex(where: { $0.id == projectId }),
+               let persisted = savedProjects.first(where: { $0.id == projectId }) {
+                self.projects[idx].enabledMCPServerIds = persisted.enabledMCPServerIds
+                self.projects[idx].enabledSkillIds = persisted.enabledSkillIds
+                self.projects[idx].enabledPluginIds = persisted.enabledPluginIds
+            }
             let duration = CFAbsoluteTimeGetCurrent() - startTime
             self.statusMessage = "Error synchronizing project \(currentProject.name): \(error.localizedDescription)"
+            self.showPopoverFeedback(
+                message: "Sync failed · \(currentProject.name)",
+                detail: error.localizedDescription,
+                requiresChatReload: false
+            )
             self.logSyncEvent(
                 status: .failure,
                 category: .project,
@@ -431,8 +488,8 @@ extension AppState {
     public func syncProject(_ project: ProjectProfile) {
         triggerProjectSync(project: project)
         showPopoverFeedback(
-            message: "Synced · \(project.name)",
-            detail: "Configs & symlinks updated on disk",
+            message: "Syncing · \(project.name)",
+            detail: "Updating configs & symlinks on disk",
             requiresChatReload: false
         )
     }
@@ -444,12 +501,15 @@ extension AppState {
         lastLocalChangeDate = Date()
         syncDebounceTask?.cancel()
         syncDebounceTask = nil
+        syncDebounceTaskToken = nil
         for (_, task) in projectSyncDebounceTasks {
             task.cancel()
         }
         projectSyncDebounceTasks.removeAll()
+        projectSyncDebounceTaskTokens.removeAll()
 
-        isSyncing = true
+        let gen = self.deletionGeneration
+        beginSyncOperation()
         statusMessage = "Synchronizing all components..."
 
         let curServers = servers
@@ -463,9 +523,12 @@ extension AppState {
         syncAllTask?.cancel()
         syncAllTask = Task { [weak self] in
             let startTime = CFAbsoluteTimeGetCurrent()
-            defer { self?.isSyncing = false }
+            defer {
+                self?.endSyncOperation()
+                self?.syncAllTask = nil
+            }
             do {
-                guard let self, !Task.isCancelled else { return }
+                guard let self, !Task.isCancelled, self.deletionGeneration == gen else { return }
                 try await self.syncEngine.syncAll(
                     servers: curServers,
                     globalServerIds: curGlobalS,
@@ -475,16 +538,16 @@ extension AppState {
                     globalPluginIds: curGlobalP,
                     projects: curProjects
                 )
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, self.deletionGeneration == gen else { return }
                 await self.vaultService.saveGlobalSelection(GlobalSelection(
                     enabledMCPServerIds: curGlobalS,
                     enabledSkillIds: curGlobalSk,
                     enabledPluginIds: curGlobalP
                 ))
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, self.deletionGeneration == gen else { return }
                 await self.vaultService.saveProjects(curProjects)
                 self.markLocalWrite()
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, self.deletionGeneration == gen else { return }
                 let duration = CFAbsoluteTimeGetCurrent() - startTime
                 self.lastSyncDate = Date()
                 self.statusMessage = "All components synchronized to disk!"
@@ -500,9 +563,14 @@ extension AppState {
                 await self.refreshDiagnostics()
                 await self.refreshGuardrails()
             } catch {
-                guard let self, !Task.isCancelled else { return }
+                guard let self, !Task.isCancelled, self.deletionGeneration == gen else { return }
                 let duration = CFAbsoluteTimeGetCurrent() - startTime
                 self.statusMessage = "Synchronization failed: \(error.localizedDescription)"
+                self.showPopoverFeedback(
+                    message: "Full sync failed",
+                    detail: error.localizedDescription,
+                    requiresChatReload: false
+                )
                 self.logSyncEvent(
                     status: .failure,
                     category: .all,
@@ -559,30 +627,42 @@ extension AppState {
     }
 
     public func refreshProjects() async {
+        guard !isRefreshingProjects else { return }
+        isRefreshingProjects = true
+        defer { isRefreshingProjects = false }
+
+        let initialProjectIds = Set(self.projects.map(\.id))
+        let initialMutationVersions = self.projectMutationVersions
+
         guard isProjectsFolderAuthorized else {
             let sScanner = self.skillScanner
+            let curProjects = self.projects
             let (rescannedSkills, rescannedBuiltins) = await Task.detached(priority: .userInitiated) {
                 let sk = sScanner.scanVaultSkills()
                 let bk = sScanner.scanBuiltinSkills()
                 return (sk, bk)
             }.value
-            let (rescannedServers, newGlobalServerIds) = await vaultService.scanAndIngestServers(projects: [])
+            let (rescannedServers, newGlobalServerIds) = await vaultService.scanAndIngestServers(projects: curProjects)
             self.servers = rescannedServers
             if !newGlobalServerIds.isEmpty {
                 self.globalServerIds.formUnion(newGlobalServerIds)
             }
             self.skills = rescannedSkills
             self.builtinSkills = rescannedBuiltins
+            invalidateSkillPreview()
+            if !curProjects.isEmpty {
+                await refreshAllSafetyAudits()
+            }
             await refreshVaultLoadWarning()
             await refreshPresets()
             statusMessage = "Refreshed: \(self.servers.count) MCP servers, \(rescannedSkills.count) skills"
             return
         }
+
         let targetDir = ProjectFolderAccessManager.shared.authorizedDirectoryURL
         let scanner = self.projectScanner
         let sScanner = self.skillScanner
         let pScanner = self.pluginScanner
-        let existingProjects = self.projects
 
         let (discovered, rescannedSkills, rescannedBuiltins) = await Task.detached(priority: .userInitiated) {
             let disc = scanner.discoverProjects(in: targetDir, scanDefaultWhenNil: false)
@@ -591,53 +671,106 @@ extension AppState {
             return (disc, sk, bk)
         }.value
 
-        var updated: [ProjectProfile] = []
-        for disc in discovered {
-            if let existing = existingProjects.first(where: { $0.path == disc.path }) {
-                var merged = disc
-                merged.enabledMCPServerIds.formUnion(existing.enabledMCPServerIds)
-                merged.enabledSkillIds.formUnion(existing.enabledSkillIds)
-                merged.enabledPluginIds.formUnion(existing.enabledPluginIds)
-                merged.dismissedRecommendationKeys = existing.dismissedRecommendationKeys
-                updated.append(merged)
-            } else {
-                updated.append(disc)
+        let fm = FileManager.default
+        let currentProjectsAfterDiscover = self.projects
+        let canonicalPathKey: (String) -> String = { rawPath in
+            if fm.fileExists(atPath: rawPath) {
+                return URL(fileURLWithPath: rawPath).resolvingSymlinksInPath().path
             }
+            return SyncEngine.resolveEvenIfMissing(URL(fileURLWithPath: rawPath))
         }
-        // Preserve custom imported projects whose directories still exist
-        for existing in existingProjects {
-            if !updated.contains(where: { $0.path == existing.path })
-                && !ProjectScannerService.isInsideIgnoredContainer(existing.path, rootPrefix: targetDir?.path)
-                && !existing.name.lowercased().contains("_archive")
-                && !existing.name.lowercased().contains("_backups")
-                && FileManager.default.fileExists(atPath: existing.path) {
-                updated.append(existing)
-            }
-        }
-        updated.sort(by: ProjectProfile.persistedSortComparator)
 
-        let projectsForScanning = updated
+        var existingByCanonicalPath: [String: ProjectProfile] = [:]
+        for existing in currentProjectsAfterDiscover {
+            existingByCanonicalPath[canonicalPathKey(existing.path)] = existing
+        }
+
+        var mergedByCanonicalPath: [String: ProjectProfile] = [:]
+        for disc in discovered {
+            let key = canonicalPathKey(disc.path)
+            if let existing = existingByCanonicalPath[key] {
+                var merged = disc
+                merged.id = existing.id
+                merged.isMissingOnDisk = false
+                if self.projectMutationVersions[existing.id] != initialMutationVersions[existing.id] {
+                    // User mutated this project while discovery ran; keep live in-memory selections intact.
+                    merged.enabledMCPServerIds = existing.enabledMCPServerIds
+                    merged.enabledSkillIds = existing.enabledSkillIds
+                    merged.enabledPluginIds = existing.enabledPluginIds
+                } else {
+                    merged.enabledMCPServerIds.formUnion(existing.enabledMCPServerIds)
+                    merged.enabledSkillIds.formUnion(existing.enabledSkillIds)
+                    merged.enabledPluginIds.formUnion(existing.enabledPluginIds)
+                }
+                merged.dismissedRecommendationKeys = existing.dismissedRecommendationKeys
+                mergedByCanonicalPath[key] = merged
+            } else {
+                mergedByCanonicalPath[key] = disc
+            }
+        }
+
+        // Preserve custom imported and temporarily unmounted (`isMissingOnDisk`) projects unless archived/ignored.
+        for (key, existing) in existingByCanonicalPath where mergedByCanonicalPath[key] == nil {
+            if !ProjectScannerService.isInsideIgnoredContainer(existing.path, rootPrefix: targetDir?.path)
+                && !existing.name.lowercased().contains("_archive")
+                && !existing.name.lowercased().contains("_backups") {
+                var preserved = existing
+                preserved.isMissingOnDisk = !fm.fileExists(atPath: existing.path)
+                mergedByCanonicalPath[key] = preserved
+            }
+        }
+
+        let mergedProjects = Array(mergedByCanonicalPath.values).sorted(by: ProjectProfile.persistedSortComparator)
         let aService = self.projectAuditService
+        let serversSnapshot = self.servers
         let (rescannedPlugins, bundledEntries, rescannedLocalSkills, rescannedAudits) = await Task.detached(priority: .userInitiated) {
-            let plugins = pScanner.scanAllPlugins(projects: projectsForScanning)
+            let plugins = pScanner.scanAllPlugins(projects: mergedProjects)
             let bundled = Self.computeBundledMCPEntries(for: plugins)
-            let localSkills = sScanner.scanAllProjectLocalSkills(projects: projectsForScanning)
+            let localSkills = sScanner.scanAllProjectLocalSkills(projects: mergedProjects)
             var audits: [String: ProjectSafetyAudit] = [:]
-            for p in projectsForScanning {
-                audits[p.id] = aService.audit(project: p)
+            for p in mergedProjects {
+                audits[p.id] = aService.audit(project: p, servers: serversSnapshot, plugins: plugins)
             }
             return (plugins, bundled, localSkills, audits)
         }.value
 
         let refreshStartDate = Date()
-        let (rescannedServers, newGlobalServerIds) = await vaultService.scanAndIngestServers(projects: updated)
+        let (rescannedServers, newGlobalServerIds) = await vaultService.scanAndIngestServers(projects: mergedProjects)
 
-        self.projects = updated
-        let persistedProjectsChanged = existingProjects.count != updated.count ||
-            zip(existingProjects, updated).contains { !$0.persistedEquals($1) }
+        // Final reconciliation against live `self.projects` so concurrent toggles, additions, or removals during awaits are never clobbered.
+        let liveProjects = self.projects
+        let liveById = Dictionary(uniqueKeysWithValues: liveProjects.map { ($0.id, $0) })
+        let liveIds = Set(liveById.keys)
+        var reconciled: [ProjectProfile] = []
+        var reconciledIds: Set<String> = []
+        for var proj in mergedProjects {
+            // Skip projects explicitly removed while refresh was in flight.
+            if initialProjectIds.contains(proj.id) && !liveIds.contains(proj.id) {
+                continue
+            }
+            if let live = liveById[proj.id],
+               self.projectMutationVersions[proj.id] != initialMutationVersions[proj.id] {
+                proj.enabledMCPServerIds = live.enabledMCPServerIds
+                proj.enabledSkillIds = live.enabledSkillIds
+                proj.enabledPluginIds = live.enabledPluginIds
+                proj.dismissedRecommendationKeys = live.dismissedRecommendationKeys
+            }
+            reconciled.append(proj)
+            reconciledIds.insert(proj.id)
+        }
+        // Keep any project registered while refresh was in flight.
+        for live in liveProjects where !reconciledIds.contains(live.id) {
+            reconciled.append(live)
+            reconciledIds.insert(live.id)
+        }
+        reconciled.sort(by: ProjectProfile.persistedSortComparator)
+
+        let persistedProjectsChanged = liveProjects.count != reconciled.count ||
+            zip(liveProjects, reconciled).contains { !$0.persistedEquals($1) }
+        self.projects = reconciled
         if persistedProjectsChanged {
             markLocalWrite()
-            await vaultService.saveProjects(updated)
+            await vaultService.saveProjects(reconciled)
             markLocalWrite()
         } else if await vaultService.lastDiskWriteDate >= refreshStartDate {
             markLocalWrite()
@@ -649,20 +782,24 @@ extension AppState {
         }
 
         self.skills = rescannedSkills
+        invalidateSkillPreview()
         self.applyScannedPlugins(rescannedPlugins, bundledEntries: bundledEntries)
         self.builtinSkills = rescannedBuiltins
         self.projectLocalSkills = rescannedLocalSkills
         self.projectSafetyAudits = rescannedAudits
+        if rescannedServers != serversSnapshot {
+            await refreshAllSafetyAudits()
+        }
         await refreshVaultLoadWarning()
         await refreshPresets()
         await refreshAllRecommendations()
         await refreshDiagnostics()
         await refreshGuardrails()
 
-        if selectedProjectId == nil || !updated.contains(where: { $0.id == selectedProjectId }) {
-            selectedProjectId = updated.first?.id
+        if selectedProjectId == nil || !reconciled.contains(where: { $0.id == selectedProjectId }) {
+            selectedProjectId = reconciled.first?.id
         }
 
-        statusMessage = "Refreshed: \(self.servers.count) MCP servers, \(rescannedSkills.count) skills, \(updated.count) projects"
+        statusMessage = "Refreshed: \(self.servers.count) MCP servers, \(rescannedSkills.count) skills, \(reconciled.count) projects"
     }
 }

@@ -193,7 +193,7 @@ public final class ActiveWorkspaceMonitor {
     }
 
     public func checkIDefocusWorkspace(bundleId: String? = nil, appName: String? = nil) async {
-        guard let state = appState, state.autoFollowWorkspace else { return }
+        guard !Task.isCancelled, let state = appState, state.autoFollowWorkspace else { return }
 
         var targetBundleId = bundleId
         var targetAppName = appName
@@ -218,6 +218,7 @@ public final class ActiveWorkspaceMonitor {
             return Self.detectMostRecentWorkspaceOnDisk()
         }.value
 
+        guard !Task.isCancelled else { return }
         if let detected {
             _ = state.applyDetectedWorkspace(path: detected.path, source: detected.source)
         }

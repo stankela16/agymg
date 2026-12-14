@@ -423,10 +423,55 @@ public struct MCPDiagnosticsService: Sendable {
         let agyFileExists = fm.fileExists(atPath: agyMCPFile.path)
         if agyFileExists {
             if let data = try? Data(contentsOf: agyMCPFile),
-               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let mcpServers = json["mcpServers"] as? [String: [String: Any]] {
-                for id in effectiveGlobalServerIds.sorted() {
-                    guard let entry = mcpServers[id] else {
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                if let rawMCPServers = json["mcpServers"] {
+                    if let mcpServers = rawMCPServers as? [String: [String: Any]] {
+                        for id in effectiveGlobalServerIds.sorted() {
+                            guard let entry = mcpServers[id] else {
+                                issues.append(DriftIssue(
+                                    id: "drift:agy-mcp-missing:\(id)",
+                                    scope: "global",
+                                    target: "antigravity:mcp_config.json",
+                                    detail: "Global MCP '\(id)' is missing from ~/.gemini/config/mcp_config.json.",
+                                    severity: .warning
+                                ))
+                                continue
+                            }
+                            if (entry["disabled"] as? Bool) == true {
+                                issues.append(DriftIssue(
+                                    id: "drift:agy-mcp-disabled:\(id)",
+                                    scope: "global",
+                                    target: "antigravity:mcp_config.json",
+                                    detail: "Global MCP '\(id)' is marked disabled in ~/.gemini/config/mcp_config.json.",
+                                    severity: .warning
+                                ))
+                            }
+                        }
+                        for (id, entry) in mcpServers.sorted(by: { $0.key < $1.key }) {
+                            let isEnabledInFile = (entry["disabled"] as? Bool) != true
+                            if isEnabledInFile
+                                && !effectiveGlobalServerIds.contains(id)
+                                && !globalBundled.allServerIds.contains(id) {
+                                issues.append(DriftIssue(
+                                    id: "drift:agy-mcp-extra:\(id)",
+                                    scope: "global",
+                                    target: "antigravity:mcp_config.json",
+                                    detail: "MCP '\(id)' is active in ~/.gemini/config/mcp_config.json but not in Global Core.",
+                                    severity: .warning
+                                ))
+                            }
+                        }
+                    } else {
+                        issues.append(DriftIssue(
+                            id: "drift:agy-mcp-corrupt",
+                            scope: "global",
+                            target: "antigravity:mcp_config.json",
+                            detail: "~/.gemini/config/mcp_config.json has a malformed 'mcpServers' structure.",
+                            severity: .error
+                        ))
+                    }
+                } else {
+                    for id in effectiveGlobalServerIds.sorted() {
                         issues.append(DriftIssue(
                             id: "drift:agy-mcp-missing:\(id)",
                             scope: "global",
@@ -434,32 +479,16 @@ public struct MCPDiagnosticsService: Sendable {
                             detail: "Global MCP '\(id)' is missing from ~/.gemini/config/mcp_config.json.",
                             severity: .warning
                         ))
-                        continue
-                    }
-                    if (entry["disabled"] as? Bool) == true {
-                        issues.append(DriftIssue(
-                            id: "drift:agy-mcp-disabled:\(id)",
-                            scope: "global",
-                            target: "antigravity:mcp_config.json",
-                            detail: "Global MCP '\(id)' is marked disabled in ~/.gemini/config/mcp_config.json.",
-                            severity: .warning
-                        ))
                     }
                 }
-                for (id, entry) in mcpServers.sorted(by: { $0.key < $1.key }) {
-                    let isEnabledInFile = (entry["disabled"] as? Bool) != true
-                    if isEnabledInFile
-                        && !effectiveGlobalServerIds.contains(id)
-                        && !globalBundled.allServerIds.contains(id) {
-                        issues.append(DriftIssue(
-                            id: "drift:agy-mcp-extra:\(id)",
-                            scope: "global",
-                            target: "antigravity:mcp_config.json",
-                            detail: "MCP '\(id)' is active in ~/.gemini/config/mcp_config.json but not in Global Core.",
-                            severity: .warning
-                        ))
-                    }
-                }
+            } else {
+                issues.append(DriftIssue(
+                    id: "drift:agy-mcp-corrupt",
+                    scope: "global",
+                    target: "antigravity:mcp_config.json",
+                    detail: "~/.gemini/config/mcp_config.json is corrupt or contains invalid JSON.",
+                    severity: .error
+                ))
             }
         } else if !effectiveGlobalServerIds.isEmpty {
             issues.append(DriftIssue(
@@ -477,16 +506,34 @@ public struct MCPDiagnosticsService: Sendable {
         if claudeFileExists {
             if let data = try? Data(contentsOf: claudeFile),
                let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                let claudeServers = (json["mcpServers"] as? [String: Any]) ?? [:]
-                for id in effectiveGlobalServerIds.sorted() where claudeServers[id] == nil {
+                if let rawClaudeServers = json["mcpServers"], !(rawClaudeServers is [String: Any]) {
                     issues.append(DriftIssue(
-                        id: "drift:claude-mcp-missing:\(id)",
+                        id: "drift:claude-config-corrupt",
                         scope: "global",
                         target: "claude:.claude.json",
-                        detail: "Global MCP '\(id)' is missing from ~/.claude.json mcpServers.",
-                        severity: .warning
+                        detail: "~/.claude.json has a malformed 'mcpServers' structure.",
+                        severity: .error
                     ))
+                } else {
+                    let claudeServers = (json["mcpServers"] as? [String: Any]) ?? [:]
+                    for id in effectiveGlobalServerIds.sorted() where claudeServers[id] == nil {
+                        issues.append(DriftIssue(
+                            id: "drift:claude-mcp-missing:\(id)",
+                            scope: "global",
+                            target: "claude:.claude.json",
+                            detail: "Global MCP '\(id)' is missing from ~/.claude.json mcpServers.",
+                            severity: .warning
+                        ))
+                    }
                 }
+            } else {
+                issues.append(DriftIssue(
+                    id: "drift:claude-config-corrupt",
+                    scope: "global",
+                    target: "claude:.claude.json",
+                    detail: "~/.claude.json is corrupt or contains invalid JSON.",
+                    severity: .error
+                ))
             }
         } else if !effectiveGlobalServerIds.isEmpty {
             issues.append(DriftIssue(
@@ -627,24 +674,48 @@ public struct MCPDiagnosticsService: Sendable {
                 servers: servers,
                 plugins: plugins
             )
+            var hasFailed = false
+            var hasWarning = false
             let warnings = audit.items.compactMap { item -> String? in
                 guard item.status == .warning || item.status == .failed else { return nil }
                 if item.id == "gitignore" && expectedStandaloneMCPs.isEmpty && item.status == .warning {
                     return nil
                 }
+                if item.status == .failed {
+                    hasFailed = true
+                } else if item.status == .warning {
+                    hasWarning = true
+                }
                 return "\(item.title): \(item.detail)"
+            }
+            let effectiveStatus: String
+            if hasFailed {
+                effectiveStatus = ProjectSafetyAudit.AuditStatus.failed.title
+            } else if hasWarning {
+                effectiveStatus = ProjectSafetyAudit.AuditStatus.warning.title
+            } else {
+                effectiveStatus = ProjectSafetyAudit.AuditStatus.passed.title
             }
             return CLIDoctorAuditSummary(
                 projectId: project.id,
                 projectName: project.name,
-                status: audit.overallStatus.title,
+                status: effectiveStatus,
                 warnings: warnings
             )
         }
 
         let serverErrors = serverHealth.filter { $0.state == .error }.count
         let driftErrors = drift.issues.filter { $0.severity == .error }.count
-        let errorCount = serverErrors + driftErrors
+        let driftErrorProjectIds = Set(
+            drift.issues
+                .filter { $0.severity == .error && $0.scope.hasPrefix("project:") }
+                .map { String($0.scope.dropFirst("project:".count)) }
+        )
+        let uncountedFailedProjectAudits = projectAudits.filter {
+            $0.status == ProjectSafetyAudit.AuditStatus.failed.title
+                && !driftErrorProjectIds.contains($0.projectId)
+        }.count
+        let errorCount = serverErrors + driftErrors + uncountedFailedProjectAudits
 
         let serverWarnings = serverHealth.filter { $0.state == .warning }.count
         let driftWarnings = drift.issues.filter { $0.severity == .warning }.count
@@ -685,7 +756,7 @@ public struct MCPDiagnosticsService: Sendable {
         var issues: [GuardrailIssue] = []
 
         issues.append(contentsOf: scanExpiredOAuthTokenGuardrails(referenceDate: referenceDate))
-        issues.append(contentsOf: scanBrokenHookGuardrails())
+        issues.append(contentsOf: scanBrokenHookGuardrails(projects: projects))
         issues.append(contentsOf: scanSecretPermissionGuardrails())
         issues.append(contentsOf: scanBrokenSymlinkGuardrails(projects: projects))
         issues.append(contentsOf: scanStaleProjectGuardrails())
@@ -796,45 +867,55 @@ public struct MCPDiagnosticsService: Sendable {
                 )
             }
             let configURL = URL(fileURLWithPath: claudeConfigPath).resolvingSymlinksInPath()
-            guard let data = try? Data(contentsOf: configURL),
-                  var root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  var projectsDict = root["projects"] as? [String: Any],
-                  projectsDict[projectPath] != nil else {
-                return GuardrailFixResult(
-                    issueId: issueId,
-                    succeeded: false,
-                    message: "Project entry '\(projectPath)' not found in \(configURL.lastPathComponent)."
-                )
-            }
-
-            guard let backupURL = createGuardrailBackup(of: configURL, label: "claude-json") else {
-                return GuardrailFixResult(
-                    issueId: issueId,
-                    succeeded: false,
-                    message: "Aborted prune because backup creation failed."
-                )
-            }
-
-            projectsDict.removeValue(forKey: projectPath)
-            root["projects"] = projectsDict
             do {
-                let updated = try JSONSerialization.data(
-                    withJSONObject: root,
-                    options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-                )
-                try PathConstants.writeSecureData(updated, to: configURL, permissions: 0o600, preserveExistingPermissions: true)
-                return GuardrailFixResult(
-                    issueId: issueId,
-                    succeeded: true,
-                    message: "Pruned stale project '\(projectPath)' from \(configURL.lastPathComponent).",
-                    backupPath: backupURL.path
-                )
+                return try FileLock.withFileLock(at: configURL) {
+                    guard let data = try? Data(contentsOf: configURL),
+                          var root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                          var projectsDict = root["projects"] as? [String: Any],
+                          projectsDict[projectPath] != nil else {
+                        return GuardrailFixResult(
+                            issueId: issueId,
+                            succeeded: false,
+                            message: "Project entry '\(projectPath)' not found in \(configURL.lastPathComponent)."
+                        )
+                    }
+
+                    guard let backupURL = createGuardrailBackup(of: configURL, label: "claude-json") else {
+                        return GuardrailFixResult(
+                            issueId: issueId,
+                            succeeded: false,
+                            message: "Aborted prune because backup creation failed."
+                        )
+                    }
+
+                    projectsDict.removeValue(forKey: projectPath)
+                    root["projects"] = projectsDict
+                    do {
+                        let updated = try JSONSerialization.data(
+                            withJSONObject: root,
+                            options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+                        )
+                        try PathConstants.writeSecureData(updated, to: configURL, permissions: 0o600, preserveExistingPermissions: true)
+                        return GuardrailFixResult(
+                            issueId: issueId,
+                            succeeded: true,
+                            message: "Pruned stale project '\(projectPath)' from \(configURL.lastPathComponent).",
+                            backupPath: backupURL.path
+                        )
+                    } catch {
+                        return GuardrailFixResult(
+                            issueId: issueId,
+                            succeeded: false,
+                            message: "Failed to write updated \(configURL.lastPathComponent): \(error.localizedDescription)",
+                            backupPath: backupURL.path
+                        )
+                    }
+                }
             } catch {
                 return GuardrailFixResult(
                     issueId: issueId,
                     succeeded: false,
-                    message: "Failed to write updated \(configURL.lastPathComponent): \(error.localizedDescription)",
-                    backupPath: backupURL.path
+                    message: "Failed to lock \(configURL.lastPathComponent): \(error.localizedDescription)"
                 )
             }
 
@@ -929,9 +1010,10 @@ public struct MCPDiagnosticsService: Sendable {
         return issues
     }
 
-    private func scanBrokenHookGuardrails() -> [GuardrailIssue] {
+    private func scanBrokenHookGuardrails(projects: [ProjectProfile] = []) -> [GuardrailIssue] {
         let fm = FileManager.default
         var issues: [GuardrailIssue] = []
+        let projectPaths = projects.map(\.path).filter { !$0.isEmpty }
 
         // 1. Claude Code hooks (~/.claude/settings.json)
         let claudeSettingsURL = PathConstants.claudeSettingsFile.resolvingSymlinksInPath()
@@ -941,7 +1023,7 @@ public struct MCPDiagnosticsService: Sendable {
            let hooksObj = json["hooks"] {
             let extracted = Self.extractHookCommands(from: hooksObj)
             for hook in extracted {
-                if let missingTarget = validateHookCommand(hook.command) {
+                if let missingTarget = validateHookCommand(hook.command, projectPaths: projectPaths) {
                     let keyHash = PathConstants.stableShortHash("claude|\(hook.event)|\(hook.command)")
                     issues.append(GuardrailIssue(
                         id: "guardrail:broken-hook:claude:\(keyHash)",
@@ -964,7 +1046,7 @@ public struct MCPDiagnosticsService: Sendable {
             let rootObj = (json as? [String: Any])?["hooks"] ?? json
             let extracted = Self.extractHookCommands(from: rootObj)
             for hook in extracted {
-                if let missingTarget = validateHookCommand(hook.command) {
+                if let missingTarget = validateHookCommand(hook.command, projectPaths: projectPaths) {
                     let keyHash = PathConstants.stableShortHash("agy|\(hook.event)|\(hook.command)")
                     issues.append(GuardrailIssue(
                         id: "guardrail:broken-hook:antigravity:\(keyHash)",
@@ -1516,26 +1598,107 @@ public struct MCPDiagnosticsService: Sendable {
         "python", "python3", "node", "ruby", "perl", "bun", "deno", "osascript"
     ]
 
-    private func validateHookCommand(_ rawCommand: String) -> String? {
+    private static let shellKeywordsAndBuiltins: Set<String> = [
+        "if", "then", "else", "elif", "fi",
+        "for", "while", "until", "do", "done",
+        "case", "esac", "in", "select", "function",
+        "{", "}", "[[", "]]", "[", "test", "!",
+        "export", "unset", "local", "readonly", "declare", "typeset",
+        "set", "shopt", "setopt", "unsetopt",
+        "cd", "pwd", "pushd", "popd", "dirs",
+        "echo", "printf", "read", "shift",
+        "true", "false", ":", "exit", "return", "break", "continue",
+        "eval", "exec", "command", "builtin", "type", "hash",
+        "trap", "wait", "kill", "umask", "ulimit",
+        "alias", "unalias", "bg", "fg", "jobs", "nohup", "time"
+    ]
+
+    private static let sourceBuiltins: Set<String> = ["source", "."]
+
+    internal func validateHookCommand(_ rawCommand: String, projectPaths: [String] = []) -> String? {
         let tokens = Self.shellTokenize(rawCommand)
         guard !tokens.isEmpty else { return nil }
         let fm = FileManager.default
+        let homePath = PathConstants.effectiveHomeDirectory.path
+        let envProjectDir = ProcessInfo.processInfo.environment["CLAUDE_PROJECT_DIR"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
 
-        func expandHome(_ token: String) -> String {
-            if token == "~" {
-                return PathConstants.effectiveHomeDirectory.path
+        func expandKnownVars(_ token: String) -> String {
+            var expanded = token
+            if expanded == "~" {
+                expanded = homePath
+            } else if expanded.hasPrefix("~/") {
+                expanded = PathConstants.effectiveHomeDirectory
+                    .appendingPathComponent(String(expanded.dropFirst(2))).path
             }
-            if token.hasPrefix("~/") {
-                return PathConstants.effectiveHomeDirectory.appendingPathComponent(String(token.dropFirst(2))).path
+            if expanded == "$HOME" || expanded == "${HOME}" {
+                expanded = homePath
+            } else {
+                expanded = expanded.replacingOccurrences(of: "${HOME}/", with: homePath + "/")
+                expanded = expanded.replacingOccurrences(of: "$HOME/", with: homePath + "/")
             }
-            return token
+            return expanded
+        }
+
+        func containsDynamicShellExpansion(_ token: String) -> Bool {
+            token.contains("$(") || token.contains("`") || token.contains("$")
+        }
+
+        func resolveProjectRelative(_ token: String) -> (isProjectScoped: Bool, candidates: [String], displayTarget: String) {
+            let expanded = expandKnownVars(token)
+            let projectDirTokens = ["${CLAUDE_PROJECT_DIR}", "$CLAUDE_PROJECT_DIR"]
+            for marker in projectDirTokens where expanded.contains(marker) {
+                var baseDirs = projectPaths
+                if let envProjectDir, !envProjectDir.isEmpty, !baseDirs.contains(envProjectDir) {
+                    baseDirs.insert(envProjectDir, at: 0)
+                }
+                let candidates = baseDirs.map { baseDir in
+                    let cleanBase = baseDir.hasSuffix("/") ? String(baseDir.dropLast()) : baseDir
+                    return expanded.replacingOccurrences(of: marker, with: cleanBase)
+                }
+                return (true, candidates, expanded)
+            }
+            if expanded.hasPrefix("./") || expanded.hasPrefix("../") {
+                var baseDirs = projectPaths
+                if let envProjectDir, !envProjectDir.isEmpty, !baseDirs.contains(envProjectDir) {
+                    baseDirs.insert(envProjectDir, at: 0)
+                }
+                let candidates = baseDirs.map { baseDir in
+                    URL(fileURLWithPath: baseDir, isDirectory: true)
+                        .appendingPathComponent(expanded)
+                        .standardizedFileURL.path
+                }
+                return (true, candidates, expanded)
+            }
+            return (false, [expanded], expanded)
+        }
+
+        func checkPathToken(_ rawToken: String) -> String? {
+            let resolved = resolveProjectRelative(rawToken)
+            if resolved.isProjectScoped {
+                // Global hooks using $CLAUDE_PROJECT_DIR or ./ cannot be verified without project paths
+                // (never stat against agymg's own process CWD).
+                guard !resolved.candidates.isEmpty else { return nil }
+                if resolved.candidates.contains(where: { fm.fileExists(atPath: $0) }) {
+                    return nil
+                }
+                return resolved.candidates.count == 1 ? resolved.candidates[0] : resolved.displayTarget
+            }
+            let expanded = resolved.candidates[0]
+            if containsDynamicShellExpansion(expanded) {
+                return nil
+            }
+            if !fm.fileExists(atPath: expanded) {
+                return expanded
+            }
+            return nil
         }
 
         // Skip leading env assignments (KEY=VALUE) and `env` / `/usr/bin/env`
         var idx = 0
         while idx < tokens.count {
             let tok = tokens[idx]
-            if tok.contains("=") && !tok.hasPrefix("/") && !tok.hasPrefix(".") && !tok.hasPrefix("~") {
+            if tok.contains("=") && !tok.hasPrefix("/") && !tok.hasPrefix(".") && !tok.hasPrefix("~") && !tok.hasPrefix("$") {
                 idx += 1
                 continue
             }
@@ -1550,11 +1713,33 @@ public struct MCPDiagnosticsService: Sendable {
         }
         guard idx < tokens.count else { return nil }
 
-        let primary = expandHome(tokens[idx])
+        let rawPrimary = tokens[idx]
+        if Self.sourceBuiltins.contains(rawPrimary) {
+            if idx + 1 < tokens.count {
+                let target = tokens[idx + 1]
+                let expandedTarget = expandKnownVars(target)
+                if expandedTarget.contains("/") || expandedTarget.contains("$CLAUDE_PROJECT_DIR") || expandedTarget.contains("${CLAUDE_PROJECT_DIR}") {
+                    return checkPathToken(target)
+                }
+            }
+            return nil
+        }
+        if Self.shellKeywordsAndBuiltins.contains(rawPrimary) {
+            return nil
+        }
+
+        let primaryResolved = resolveProjectRelative(rawPrimary)
+        let primary = primaryResolved.candidates.first ?? expandKnownVars(rawPrimary)
         let primaryBase = URL(fileURLWithPath: primary).lastPathComponent.lowercased()
 
         // Check primary executable
-        if primary.contains("/") {
+        if primaryResolved.isProjectScoped {
+            if let missing = checkPathToken(rawPrimary) {
+                return missing
+            }
+        } else if containsDynamicShellExpansion(primary) {
+            return nil
+        } else if primary.contains("/") {
             if !fm.fileExists(atPath: primary) {
                 return primary
             }
@@ -1575,10 +1760,14 @@ public struct MCPDiagnosticsService: Sendable {
                     argIdx += 1
                     continue
                 }
-                let expandedArg = expandHome(arg)
-                if expandedArg.hasPrefix("/") || expandedArg.hasPrefix("./") || expandedArg.hasPrefix("../") {
-                    if !fm.fileExists(atPath: expandedArg) {
-                        return expandedArg
+                let expandedArg = expandKnownVars(arg)
+                let argResolved = resolveProjectRelative(arg)
+                if argResolved.isProjectScoped
+                    || expandedArg.hasPrefix("/")
+                    || expandedArg.hasPrefix("./")
+                    || expandedArg.hasPrefix("../") {
+                    if let missing = checkPathToken(arg) {
+                        return missing
                     }
                 }
                 break

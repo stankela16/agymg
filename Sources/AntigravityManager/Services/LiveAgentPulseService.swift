@@ -307,7 +307,11 @@ public actor LiveAgentPulseService {
         projects: [ProjectProfile],
         now: Date
     ) -> AgentSessionPulse? {
-        guard let tailText = Self.readTailUTF8(at: transcriptURL, maxBytes: configuration.tailReadBytes) else {
+        guard let tailText = Self.readTailUTF8(
+            at: transcriptURL,
+            maxBytes: configuration.tailReadBytes,
+            requireCompleteJSONLine: true
+        ) else {
             return nil
         }
 
@@ -543,7 +547,11 @@ public actor LiveAgentPulseService {
         projects: [ProjectProfile],
         now: Date
     ) -> AgentSessionPulse? {
-        guard let tailText = Self.readTailUTF8(at: fileURL, maxBytes: configuration.tailReadBytes) else {
+        guard let tailText = Self.readTailUTF8(
+            at: fileURL,
+            maxBytes: configuration.tailReadBytes,
+            requireCompleteJSONLine: true
+        ) else {
             return nil
         }
 
@@ -900,7 +908,11 @@ public actor LiveAgentPulseService {
         projects: [ProjectProfile],
         now: Date
     ) -> AgentSessionPulse? {
-        guard let tailText = Self.readTailUTF8(at: fileURL, maxBytes: configuration.tailReadBytes) else {
+        guard let tailText = Self.readTailUTF8(
+            at: fileURL,
+            maxBytes: configuration.tailReadBytes,
+            requireCompleteJSONLine: fileURL.pathExtension.lowercased() == "jsonl"
+        ) else {
             return nil
         }
 
@@ -996,9 +1008,10 @@ public actor LiveAgentPulseService {
         let lines = tailText.split(separator: "\n", omittingEmptySubsequences: true)
         var detectedPath: String?
         var waitingForApproval = false
+        var sawResolutionAfterPrompt = false
         var summary = "OpenCode activity"
 
-        for rawLine in lines.reversed() {
+        for rawLine in lines.reversed().prefix(80) {
             let line = String(rawLine)
             if detectedPath == nil {
                 if let range = line.range(of: "path=") {
@@ -1011,13 +1024,18 @@ public actor LiveAgentPulseService {
                     detectedPath = Self.extractProjectPath(fromLine: line, projects: projects)
                 }
             }
-            let lower = line.lowercased()
-            if lower.contains("permission") && (lower.contains("wait") || lower.contains("ask") || lower.contains("prompt")) {
-                waitingForApproval = true
-                summary = "Waiting for permission"
-                break
+            if !waitingForApproval && !sawResolutionAfterPrompt {
+                let lower = line.lowercased()
+                if lower.contains("permission") && (lower.contains("wait") || lower.contains("ask") || lower.contains("prompt")) {
+                    waitingForApproval = true
+                    summary = "Waiting for permission"
+                } else if (lower.contains("permission") && (lower.contains("grant") || lower.contains("approv") || lower.contains("allow") || lower.contains("deni")))
+                    || lower.contains("session idle")
+                    || lower.contains("turn completed") {
+                    sawResolutionAfterPrompt = true
+                }
             }
-            if detectedPath != nil {
+            if detectedPath != nil && (waitingForApproval || sawResolutionAfterPrompt) {
                 break
             }
         }
@@ -1069,7 +1087,13 @@ public actor LiveAgentPulseService {
         return .idle
     }
 
-    private static func readTailUTF8(at url: URL, maxBytes: Int) -> String? {
+    private static let maxProgressiveTailBytes: Int = 1_048_576
+
+    private static func readTailUTF8(
+        at url: URL,
+        maxBytes: Int,
+        requireCompleteJSONLine: Bool = false
+    ) -> String? {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? handle.close() }
 
@@ -1081,27 +1105,65 @@ public actor LiveAgentPulseService {
         }
         guard fileSize > 0 else { return nil }
 
-        let limit = UInt64(maxBytes)
-        let startOffset = fileSize > limit ? fileSize - limit : 0
-        do {
-            try handle.seek(toOffset: startOffset)
-        } catch {
-            return nil
-        }
+        let initialLimit = max(1_024, maxBytes)
+        let capBytes = max(initialLimit, Self.maxProgressiveTailBytes)
+        var windowBytes = initialLimit
 
-        guard let data = try? handle.read(upToCount: maxBytes), !data.isEmpty else {
-            return nil
-        }
-
-        var text = String(decoding: data, as: UTF8.self)
-        // If we sought into the middle of a file, drop the leading partial line
-        if startOffset > 0, let firstNewline = text.firstIndex(of: "\n") {
-            let after = text.index(after: firstNewline)
-            if after < text.endIndex {
-                text = String(text[after...])
+        while true {
+            let limit = UInt64(windowBytes)
+            let startOffset = fileSize > limit ? fileSize - limit : 0
+            do {
+                try handle.seek(toOffset: startOffset)
+            } catch {
+                return nil
             }
+
+            guard let data = try? handle.read(upToCount: windowBytes), !data.isEmpty else {
+                return nil
+            }
+
+            let rawText = String(decoding: data, as: UTF8.self)
+            var candidateText = rawText
+            var hasCompleteLine = (startOffset == 0)
+
+            // If we sought into the middle of a file, drop the leading partial line.
+            if startOffset > 0 {
+                if let firstNewline = rawText.firstIndex(of: "\n") {
+                    let after = rawText.index(after: firstNewline)
+                    if after < rawText.endIndex {
+                        candidateText = String(rawText[after...])
+                        hasCompleteLine = !candidateText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    } else {
+                        // Only newline in the window was the trailing EOF newline of a >windowBytes line.
+                        candidateText = ""
+                        hasCompleteLine = false
+                    }
+                } else {
+                    candidateText = ""
+                    hasCompleteLine = false
+                }
+            }
+
+            if !requireCompleteJSONLine {
+                if hasCompleteLine || startOffset == 0 || windowBytes >= capBytes {
+                    return candidateText.isEmpty ? rawText : candidateText
+                }
+            } else {
+                let completeLines = splitJSONLines(candidateText)
+                let hasValidJSONObjectLine = completeLines.contains { line in
+                    line.hasPrefix("{") && line.hasSuffix("}")
+                }
+                if hasValidJSONObjectLine || startOffset == 0 || windowBytes >= capBytes {
+                    return candidateText
+                }
+            }
+
+            let nextWindow = min(capBytes, windowBytes * 4)
+            if nextWindow <= windowBytes {
+                return candidateText
+            }
+            windowBytes = nextWindow
         }
-        return text
     }
 
     private static func readHeadUTF8(at url: URL, maxBytes: Int) -> String? {
@@ -1169,13 +1231,28 @@ public actor LiveAgentPulseService {
         return "Running \(toolName)"
     }
 
+    private static func projectsSortedByPathDepth(_ projects: [ProjectProfile]) -> [(project: ProjectProfile, normalizedPath: String)] {
+        projects
+            .compactMap { proj -> (ProjectProfile, String)? in
+                guard !proj.path.isEmpty else { return nil }
+                let norm = ContextUsageService.normalizePathForMatching(proj.path)
+                guard !norm.isEmpty else { return nil }
+                return (proj, norm)
+            }
+            .sorted { lhs, rhs in
+                if lhs.1.count != rhs.1.count {
+                    return lhs.1.count > rhs.1.count
+                }
+                return lhs.0.path < rhs.0.path
+            }
+    }
+
     private static func extractProjectPath(fromLine line: String, projects: [ProjectProfile]) -> String? {
         let lowerLine = line.lowercased().replacingOccurrences(of: "\\/", with: "/")
-        // First match registered projects using exact segment boundaries
-        for proj in projects where !proj.path.isEmpty {
-            let norm = ContextUsageService.normalizePathForMatching(proj.path)
-            if containsPathBoundary(norm, in: lowerLine) {
-                return proj.path
+        // First match registered projects using exact segment boundaries, deepest path first
+        for entry in projectsSortedByPathDepth(projects) {
+            if containsPathBoundary(entry.normalizedPath, in: lowerLine) {
+                return entry.project.path
             }
         }
         // Fallback: extract first /Users/... or /tmp/... path segment
@@ -1223,11 +1300,10 @@ public actor LiveAgentPulseService {
             return (fallbackName, "")
         }
         let normDetected = ContextUsageService.normalizePathForMatching(detectedPath)
-        if let matched = projects.first(where: { proj in
-            let normProj = ContextUsageService.normalizePathForMatching(proj.path)
-            return !normProj.isEmpty && (normDetected == normProj || normDetected.hasPrefix(normProj + "/"))
+        if let matched = projectsSortedByPathDepth(projects).first(where: { entry in
+            normDetected == entry.normalizedPath || normDetected.hasPrefix(entry.normalizedPath + "/")
         }) {
-            return (matched.name, matched.path)
+            return (matched.project.name, matched.project.path)
         }
         let folderName = URL(fileURLWithPath: detectedPath).lastPathComponent
         return (folderName.isEmpty ? fallbackName : folderName, detectedPath)

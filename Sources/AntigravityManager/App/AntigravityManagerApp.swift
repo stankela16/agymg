@@ -142,6 +142,10 @@ struct AntigravityManagerApp: App {
 
         Settings {
             SettingsView(state: appState)
+                .onAppear {
+                    setupWindowRouter()
+                    WindowRouter.shared.handleSettingsWindowDidAppear()
+                }
         }
     }
 

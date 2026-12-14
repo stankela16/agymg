@@ -1274,6 +1274,7 @@ public actor ContextUsageService {
             || (b >= 0x61 && b <= 0x7A) // a-z
             || b == 0x5F                // _
             || b == 0x2D                // -
+            || b == 0x2E                // .
     }
 
     @inline(__always)

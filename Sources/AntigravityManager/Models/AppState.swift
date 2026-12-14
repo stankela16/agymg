@@ -243,13 +243,20 @@ public final class AppState {
     @ObservationIgnored var usageRefreshTask: Task<Void, Never>?
     @ObservationIgnored var pulseLoopTask: Task<Void, Never>?
     @ObservationIgnored var syncDebounceTask: Task<Void, Never>?
+    @ObservationIgnored var syncDebounceTaskToken: UUID?
     @ObservationIgnored var projectSyncDebounceTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored var projectSyncDebounceTaskTokens: [String: UUID] = [:]
     @ObservationIgnored var syncAllTask: Task<Void, Never>?
     @ObservationIgnored var popoverFeedbackTask: Task<Void, Never>?
     @ObservationIgnored private var loadingSkillPreviewIds: Set<String> = []
+    @ObservationIgnored private var skillPreviewGeneration: UInt64 = 0
     @ObservationIgnored var lastLocalChangeDate = Date.distantPast
     @ObservationIgnored var isLoadingData: Bool = false
+    @ObservationIgnored var isRefreshingProjects: Bool = false
     @ObservationIgnored var isAdoptingExternalChanges: Bool = false
+    @ObservationIgnored var deletionGeneration: UInt64 = 0
+    @ObservationIgnored var projectMutationVersions: [String: UInt64] = [:]
+    @ObservationIgnored var activeSyncOperationsCount: Int = 0
 
     // Cached plugin-bundled MCP index (zero disk I/O on @MainActor toggles & adoption checks)
     @ObservationIgnored var cachedBundledMCPEntries: [String: CachedPluginMCPEntry] = [:]
@@ -499,6 +506,45 @@ public final class AppState {
         lastLocalChangeDate = Date()
     }
 
+    func beginSyncOperation() {
+        activeSyncOperationsCount += 1
+        isSyncing = true
+    }
+
+    func endSyncOperation() {
+        activeSyncOperationsCount = max(0, activeSyncOperationsCount - 1)
+        isSyncing = activeSyncOperationsCount > 0
+    }
+
+    func markProjectMutated(_ projectId: String) {
+        projectMutationVersions[projectId, default: 0] &+= 1
+    }
+
+    func cancelAllSyncTasksForMutation() {
+        deletionGeneration &+= 1
+        syncDebounceTask?.cancel()
+        syncDebounceTask = nil
+        syncDebounceTaskToken = nil
+        for (_, task) in projectSyncDebounceTasks {
+            task.cancel()
+        }
+        projectSyncDebounceTasks.removeAll()
+        projectSyncDebounceTaskTokens.removeAll()
+        syncAllTask?.cancel()
+        syncAllTask = nil
+    }
+
+    func invalidateSkillPreview(id: String? = nil) {
+        skillPreviewGeneration &+= 1
+        if let id {
+            skillPreviews.removeValue(forKey: id)
+            loadingSkillPreviewIds.remove(id)
+        } else {
+            skillPreviews.removeAll()
+            loadingSkillPreviewIds.removeAll()
+        }
+    }
+
     func handleVaultWatcherEvent(_ event: WatchedEvent) async {
         guard !isSyncing, !isLoadingData, !isAdoptingExternalChanges,
               Date().timeIntervalSince(lastLocalChangeDate) > 2.5 else { return }
@@ -638,6 +684,7 @@ public final class AppState {
         )
         guard !Task.isCancelled else { return }
         contextUsage = snapshot
+        await refreshGuardrails()
     }
 
     public func contextSummary(for project: ProjectProfile?) -> WorkspaceContextSummary {
@@ -651,37 +698,51 @@ public final class AppState {
 
     /// Disables all Project Scope resources on a project that have 0 recorded invocations in the Observation Window.
     public func disableDormantProjectResources(projectId: String) {
+        guard contextUsage.scannedSessionsCount > 0 else { return }
         guard let index = projects.firstIndex(where: { $0.id == projectId }) else { return }
         let summary = contextSummary(for: projects[index])
         let dormantMCPs = Set(summary.dormantProjectMCPIds)
         let dormantSkills = Set(summary.dormantProjectSkillIds)
-        let totalDisabled = dormantMCPs.count + dormantSkills.count
+        let dormantPlugins = Set(summary.dormantProjectPluginIds)
+        let totalDisabled = dormantMCPs.count + dormantSkills.count + dormantPlugins.count
         guard totalDisabled > 0 else { return }
 
         projects[index].enabledMCPServerIds.subtract(dormantMCPs)
         projects[index].enabledSkillIds.subtract(dormantSkills)
+        projects[index].enabledPluginIds.subtract(dormantPlugins)
+        markProjectMutated(projectId)
         triggerProjectSync(project: projects[index], debounceNanoseconds: 200_000_000)
 
+        let pluginIdsWithMCP = Set(plugins.filter(\.hasMCP).map(\.id))
+        let touchesMCP = !dormantMCPs.isEmpty || !dormantPlugins.intersection(pluginIdsWithMCP).isEmpty
         showPopoverFeedback(
             message: "Disabled \(totalDisabled) dormant resource\(totalDisabled == 1 ? "" : "s")",
             detail: "Cleaned Project Scope for \(projects[index].name)",
-            requiresChatReload: !dormantMCPs.isEmpty
+            requiresChatReload: touchesMCP
         )
     }
 
-    /// Moves a Global Core resource to Project Scope for only the projects where it was used in the last 30 days.
+    /// Moves a Global Core resource to Project Scope for only the registered projects where it was used in the last 30 days.
     public func moveGlobalResourceToUsedProjects(kind: ManagedResourceKind, id: String) {
-        let stats: ResourceUsageStats
+        let validProjectIds = Set(projects.map(\.id))
+        let rawUsedProjects: [String]
         switch kind {
         case .mcp:
-            stats = contextUsage.mcpStats(for: id)
+            rawUsedProjects = contextUsage.mcpStats(for: id).usedProjectIds
         case .skill:
-            stats = contextUsage.skillStats(for: id)
+            rawUsedProjects = contextUsage.skillStats(for: id).usedProjectIds
         case .plugin:
-            stats = contextUsage.pluginStats(for: id)
+            var ordered = contextUsage.pluginStats(for: id).usedProjectIds
+            var seen = Set(ordered)
+            for bundledMCPId in contextUsage.bundledMCPIds(forPlugin: id) {
+                for projId in contextUsage.mcpStats(for: bundledMCPId).usedProjectIds where seen.insert(projId).inserted {
+                    ordered.append(projId)
+                }
+            }
+            rawUsedProjects = ordered
         }
-        let validProjectIds = Set(projects.map(\.id))
-        let usedProjects = stats.usedProjectIds.filter { validProjectIds.contains($0) }
+        let usedProjects = rawUsedProjects.filter { validProjectIds.contains($0) }
+        guard !usedProjects.isEmpty else { return }
         demoteGlobalResourceToProjects(kind: kind, id: id, projectIds: usedProjects)
     }
 
@@ -741,10 +802,12 @@ public final class AppState {
         pulseLoopTask = nil
         syncDebounceTask?.cancel()
         syncDebounceTask = nil
+        syncDebounceTaskToken = nil
         for (_, task) in projectSyncDebounceTasks {
             task.cancel()
         }
         projectSyncDebounceTasks.removeAll()
+        projectSyncDebounceTaskTokens.removeAll()
         syncAllTask?.cancel()
         syncAllTask = nil
         popoverFeedbackTask?.cancel()
@@ -812,6 +875,7 @@ public final class AppState {
         let skillId = skill.id
         let rawPath = skill.path
         let fallbackDescription = skill.description
+        let generation = skillPreviewGeneration
 
         Task.detached(priority: .userInitiated) {
             let candidateURL = URL(fileURLWithPath: rawPath)
@@ -830,6 +894,7 @@ public final class AppState {
             await MainActor.run { [weak self] in
                 guard let self else { return }
                 self.loadingSkillPreviewIds.remove(skillId)
+                guard self.skillPreviewGeneration == generation else { return }
                 self.skillPreviews[skillId] = extracted.isEmpty ? "No SKILL.md preview available." : extracted
             }
         }
@@ -890,12 +955,14 @@ public final class AppState {
         if let task = syncDebounceTask {
             task.cancel()
             syncDebounceTask = nil
+            syncDebounceTaskToken = nil
             await performGlobalSync()
         }
         let pendingProjectIds = Array(projectSyncDebounceTasks.keys)
         for projectId in pendingProjectIds {
             projectSyncDebounceTasks[projectId]?.cancel()
             projectSyncDebounceTasks.removeValue(forKey: projectId)
+            projectSyncDebounceTaskTokens.removeValue(forKey: projectId)
             await performProjectSync(projectId: projectId)
         }
     }
@@ -917,6 +984,40 @@ public final class AppState {
     public func dismissVaultLoadWarning() async {
         vaultLoadWarning = nil
         await vaultService.clearLastLoadError()
+    }
+
+    /// Reads persisted projects from `projects.json` without scanning any unauthorized root directory.
+    nonisolated static func loadPersistedProjectsOnly() -> [ProjectProfile] {
+        let fm = FileManager.default
+        let fileURL = PathConstants.vaultProjectsFile
+        guard fm.fileExists(atPath: fileURL.path) else { return [] }
+        guard let savedList = try? FileLock.withFileLock(at: fileURL, shared: true, body: {
+            let data = try Data(contentsOf: fileURL)
+            return try JSONDecoder().decode([ProjectProfile].self, from: data)
+        }) else {
+            return []
+        }
+
+        var result: [ProjectProfile] = []
+        var seenKeys: Set<String> = []
+        for var saved in savedList {
+            let key: String
+            if !PathConstants.isTCCProtectedPath(saved.path) || PathConstants.isRunningUnderTests {
+                if fm.fileExists(atPath: saved.path) {
+                    saved.isMissingOnDisk = false
+                    key = URL(fileURLWithPath: saved.path).resolvingSymlinksInPath().path
+                } else {
+                    saved.isMissingOnDisk = true
+                    key = SyncEngine.resolveEvenIfMissing(URL(fileURLWithPath: saved.path))
+                }
+            } else {
+                key = URL(fileURLWithPath: saved.path).standardizedFileURL.path
+            }
+            if seenKeys.insert(key).inserted {
+                result.append(saved)
+            }
+        }
+        return result.sorted(by: ProjectProfile.persistedSortComparator)
     }
 
     // MARK: - Data Loading
@@ -950,15 +1051,25 @@ public final class AppState {
         self.skills = scannedSkills
         self.builtinSkills = scannedBuiltins
         self.stackPresets = loadedPresets
+        invalidateSkillPreview()
 
         self.globalServerIds = globalSelection.enabledMCPServerIds.union(newGlobalIds)
         self.globalSkillIds = globalSelection.enabledSkillIds
         self.globalPluginIds = globalSelection.enabledPluginIds
 
+        let loadedProjects: [ProjectProfile]
         if isProjectsFolderAuthorized {
             guard !Task.isCancelled else { return }
-            let loadedProjects = await vaultService.loadProjects()
+            loadedProjects = await vaultService.loadProjects()
+        } else {
             guard !Task.isCancelled else { return }
+            loadedProjects = await Task.detached(priority: .userInitiated) {
+                Self.loadPersistedProjectsOnly()
+            }.value
+        }
+        guard !Task.isCancelled else { return }
+
+        if !loadedProjects.isEmpty {
             let pScanner = self.pluginScanner
             let sScanner = self.skillScanner
             let aService = self.projectAuditService
@@ -968,7 +1079,7 @@ public final class AppState {
                 let ls = sScanner.scanAllProjectLocalSkills(projects: loadedProjects)
                 var audits: [String: ProjectSafetyAudit] = [:]
                 for proj in loadedProjects {
-                    audits[proj.id] = aService.audit(project: proj)
+                    audits[proj.id] = aService.audit(project: proj, servers: loadedServers, plugins: p)
                 }
                 return (p, bundled, ls, audits)
             }.value
@@ -980,13 +1091,17 @@ public final class AppState {
 
             let (updatedServers, _) = await vaultService.scanAndIngestServers(projects: loadedProjects)
             self.servers = updatedServers
+            if updatedServers != loadedServers {
+                await refreshAllSafetyAudits()
+            }
             await refreshAllRecommendations()
 
             if autoFollowWorkspace, let ctx = await vaultService.loadActiveContext() {
                 _ = applyDetectedWorkspace(path: ctx.projectPath, source: ctx.source, updateNavigationIfNotProject: false)
             }
 
-            if selectedProjectId == nil, let first = projects.first {
+            if selectedProjectId == nil || !projects.contains(where: { $0.id == selectedProjectId }),
+               let first = projects.first {
                 selectedProjectId = first.id
             }
         } else {
@@ -1049,6 +1164,7 @@ public final class AppState {
         let pScanner = self.pluginScanner
         let sScanner = self.skillScanner
         let aService = self.projectAuditService
+        let curServers = self.servers
         let needSkillScan = self.skills.isEmpty
         let rootPath = url.path
 
@@ -1058,7 +1174,9 @@ public final class AppState {
 
             var existingByCanonicalPath: [String: ProjectProfile] = [:]
             for proj in savedProjects + inMemoryProjects {
-                let key = URL(fileURLWithPath: proj.path).resolvingSymlinksInPath().path
+                let key = fm.fileExists(atPath: proj.path)
+                    ? URL(fileURLWithPath: proj.path).resolvingSymlinksInPath().path
+                    : SyncEngine.resolveEvenIfMissing(URL(fileURLWithPath: proj.path))
                 if var prior = existingByCanonicalPath[key] {
                     prior.enabledMCPServerIds.formUnion(proj.enabledMCPServerIds)
                     prior.enabledSkillIds.formUnion(proj.enabledSkillIds)
@@ -1087,25 +1205,24 @@ public final class AppState {
                 }
             }
 
-            // Preserve previously saved custom/external projects that still exist and are not ignored/archived.
+            // Preserve previously saved custom/external and temporarily unmounted projects unless ignored/archived.
             for (key, existing) in existingByCanonicalPath where mergedByCanonicalPath[key] == nil {
                 if !ProjectScannerService.isInsideIgnoredContainer(existing.path, rootPrefix: rootPath)
                     && !existing.name.lowercased().contains("_archive")
-                    && !existing.name.lowercased().contains("_backups")
-                    && fm.fileExists(atPath: existing.path) {
+                    && !existing.name.lowercased().contains("_backups") {
                     var preserved = existing
-                    preserved.isMissingOnDisk = false
+                    preserved.isMissingOnDisk = !fm.fileExists(atPath: existing.path)
                     mergedByCanonicalPath[key] = preserved
                 }
             }
 
-            let merged = Array(mergedByCanonicalPath.values).sorted { $0.name.lowercased() < $1.name.lowercased() }
+            let merged = Array(mergedByCanonicalPath.values).sorted(by: ProjectProfile.persistedSortComparator)
             let plugins = pScanner.scanAllPlugins(projects: merged)
             let bundled = Self.computeBundledMCPEntries(for: plugins)
             let localSkills = sScanner.scanAllProjectLocalSkills(projects: merged)
             var audits: [String: ProjectSafetyAudit] = [:]
             for proj in merged {
-                audits[proj.id] = aService.audit(project: proj)
+                audits[proj.id] = aService.audit(project: proj, servers: curServers, plugins: plugins)
             }
             let vs = needSkillScan ? sScanner.scanVaultSkills() : []
             let bs = needSkillScan ? sScanner.scanBuiltinSkills() : []
@@ -1140,6 +1257,9 @@ public final class AppState {
         if !newGlobalIds.isEmpty {
             self.globalServerIds.formUnion(newGlobalIds)
         }
+        if ingestedServers != curServers {
+            await refreshAllSafetyAudits()
+        }
 
         await refreshVaultLoadWarning()
         await refreshPresets()
@@ -1160,10 +1280,35 @@ public final class AppState {
     }
 
     public func resetProjectsFolderAuthorization() {
+        deletionGeneration &+= 1
+        for (_, task) in projectSyncDebounceTasks {
+            task.cancel()
+        }
+        projectSyncDebounceTasks.removeAll()
+        projectSyncDebounceTaskTokens.removeAll()
+
+        let removedProjectPaths = projects.map { proj in
+            let norm = URL(fileURLWithPath: proj.path).resolvingSymlinksInPath().path
+            return norm.hasSuffix("/") ? norm : norm + "/"
+        }
+
         ProjectFolderAccessManager.shared.resetAuthorization()
         isProjectsFolderAuthorized = false
         projects = []
-        applyScannedPlugins([], bundledEntries: [:])
+        selectedProjectId = nil
+        projectMutationVersions.removeAll()
+
+        // Preserve Global Core / Vault / Marketplace plugins while dropping project-local plugins.
+        let retainedPlugins = plugins.filter { plugin in
+            let pluginPath = URL(fileURLWithPath: plugin.path).resolvingSymlinksInPath().path
+            return !removedProjectPaths.contains { prefix in
+                pluginPath.hasPrefix(prefix) || pluginPath + "/" == prefix
+            }
+        }
+        let retainedIds = Set(retainedPlugins.map(\.id))
+        let retainedBundled = cachedBundledMCPEntries.filter { retainedIds.contains($0.key) }
+        applyScannedPlugins(retainedPlugins, bundledEntries: retainedBundled)
+
         projectLocalSkills = [:]
         projectSafetyAudits = [:]
         projectRecommendations = [:]
@@ -1171,6 +1316,19 @@ public final class AppState {
         driftIssues.removeAll { $0.scope.hasPrefix("project:") }
         navigationSelection = .masterVault
         statusMessage = "Projects folder authorization reset"
+
+        if !PathConstants.isRunningUnderTests {
+            let pScanner = self.pluginScanner
+            Task { [weak self] in
+                let (rescanned, bundled) = await Task.detached(priority: .utility) {
+                    let p = pScanner.scanAllPlugins(projects: [])
+                    let b = Self.computeBundledMCPEntries(for: p)
+                    return (p, b)
+                }.value
+                guard let self, !Task.isCancelled, self.projects.isEmpty else { return }
+                self.applyScannedPlugins(rescanned, bundledEntries: bundled)
+            }
+        }
     }
 
     // MARK: - Diagnostics & Proactive Guardrails
@@ -1217,7 +1375,7 @@ public final class AppState {
         let curProjects = self.projects
         let curPlugins = self.plugins
         let curGlobalP = self.globalPluginIds
-        let curUsage = self.contextUsage
+        let curUsage: ContextUsageSnapshot? = (self.contextUsage.lastUpdated == .distantPast) ? nil : self.contextUsage
 
         let issues = await Task.detached(priority: .utility) {
             diag.scanGuardrails(
@@ -1311,6 +1469,7 @@ public final class AppState {
             againstEnabledPlugins: updated.enabledPluginIds
         )
         projects[index] = updated
+        markProjectMutated(updated.id)
         triggerProjectSync(project: updated, debounceNanoseconds: 150_000_000)
 
         logSyncEvent(
@@ -1341,7 +1500,8 @@ public final class AppState {
             throw NSError(domain: "StackPreset", code: 1, userInfo: [NSLocalizedDescriptionKey: "Preset name cannot be empty"])
         }
         let normalizedId = SkillImportService.normalizeSkillId(trimmedName)
-        let safeId = normalizedId.isEmpty ? "preset-\(UUID().uuidString.prefix(6).lowercased())" : normalizedId
+        let baseId = normalizedId.isEmpty ? "preset-\(UUID().uuidString.prefix(6).lowercased())" : normalizedId
+        let safeId = StackPresetService.disambiguatedCustomPresetId(from: baseId)
         let preset = StackPreset(
             id: safeId,
             name: trimmedName,
@@ -1418,6 +1578,7 @@ public final class AppState {
                 for id in savedIds where bundled.conflictingPluginId(for: id, server: serverMap[id]) == nil {
                     projects[projIdx].enabledMCPServerIds.insert(id)
                 }
+                markProjectMutated(projects[projIdx].id)
                 triggerProjectSync(project: projects[projIdx], debounceNanoseconds: 0)
             } else if enableGlobally {
                 let bundled = cachedBundledMCPIndex(forEnabledPluginIds: globalPluginIds)
@@ -1498,6 +1659,7 @@ public final class AppState {
 
         if let targetProject, let projIdx = projects.firstIndex(where: { $0.id == targetProject.id }) {
             projects[projIdx].enabledSkillIds.insert(imported.id)
+            markProjectMutated(projects[projIdx].id)
             triggerProjectSync(project: projects[projIdx], debounceNanoseconds: 0)
         } else if enableGlobally {
             globalSkillIds.insert(imported.id)
@@ -1511,9 +1673,12 @@ public final class AppState {
     // MARK: - Skills & Zero-I/O Local Skills Cache
 
     public func reloadSkills(syncUpdatedSkillId: String? = nil) {
+        invalidateSkillPreview(id: syncUpdatedSkillId)
         let scanner = self.skillScanner
         let aService = self.projectAuditService
         let curProjects = self.projects
+        let curServers = self.servers
+        let curPlugins = self.plugins
         Task { [weak self] in
             let (s, b, localSkillsDict, auditsDict) = await Task.detached(priority: .userInitiated) {
                 let s = scanner.scanVaultSkills()
@@ -1521,7 +1686,7 @@ public final class AppState {
                 let ls = scanner.scanAllProjectLocalSkills(projects: curProjects)
                 var audits: [String: ProjectSafetyAudit] = [:]
                 for p in curProjects {
-                    audits[p.id] = aService.audit(project: p)
+                    audits[p.id] = aService.audit(project: p, servers: curServers, plugins: curPlugins)
                 }
                 return (s, b, ls, audits)
             }.value
@@ -1571,22 +1736,28 @@ public final class AppState {
 
     public func refreshSafetyAudit(for project: ProjectProfile) async {
         let service = self.projectAuditService
+        let curServers = self.servers
+        let curPlugins = self.plugins
         let audit = await Task.detached(priority: .utility) {
-            service.audit(project: project)
+            service.audit(project: project, servers: curServers, plugins: curPlugins)
         }.value
+        guard !Task.isCancelled else { return }
         self.projectSafetyAudits[project.id] = audit
     }
 
     public func refreshAllSafetyAudits() async {
         let service = self.projectAuditService
         let curProjects = self.projects
+        let curServers = self.servers
+        let curPlugins = self.plugins
         let audits = await Task.detached(priority: .utility) {
             var map: [String: ProjectSafetyAudit] = [:]
             for p in curProjects {
-                map[p.id] = service.audit(project: p)
+                map[p.id] = service.audit(project: p, servers: curServers, plugins: curPlugins)
             }
             return map
         }.value
+        guard !Task.isCancelled else { return }
         self.projectSafetyAudits = audits
     }
 
@@ -1697,6 +1868,7 @@ public final class AppState {
         )
 
         projectRecommendations[projectId]?.removeAll { enabledKeys.contains($0.uniqueKey) }
+        markProjectMutated(projectId)
         triggerProjectSync(project: projects[index], debounceNanoseconds: 150_000_000)
 
         let pluginIdsWithMCP = Set(plugins.filter(\.hasMCP).map(\.id))
@@ -1727,6 +1899,7 @@ public final class AppState {
         guard let index = projects.firstIndex(where: { $0.id == projectId }) else { return }
         projects[index].dismissedRecommendationKeys.insert(rec.uniqueKey)
         projectRecommendations[projectId]?.removeAll { $0.uniqueKey == rec.uniqueKey }
+        markProjectMutated(projectId)
         lastLocalChangeDate = Date()
         let curProjects = projects
         statusMessage = "Dismissed suggestion '\(rec.name)' for \(projects[index].name)"
@@ -1741,6 +1914,7 @@ public final class AppState {
         guard let index = projects.firstIndex(where: { $0.id == projectId }) else { return }
         guard !projects[index].dismissedRecommendationKeys.isEmpty else { return }
         projects[index].dismissedRecommendationKeys.removeAll()
+        markProjectMutated(projectId)
         lastLocalChangeDate = Date()
         let curProjects = projects
         let projName = projects[index].name
@@ -1785,12 +1959,7 @@ public final class AppState {
 
     public func reloadFromVaultAfterCLI(preferredProjectPath: String? = nil, source: String = "cli") async {
         lastLocalChangeDate = Date()
-        syncDebounceTask?.cancel()
-        syncDebounceTask = nil
-        for (_, task) in projectSyncDebounceTasks {
-            task.cancel()
-        }
-        projectSyncDebounceTasks.removeAll()
+        cancelAllSyncTasksForMutation()
         await loadData()
         if let preferredProjectPath, !preferredProjectPath.isEmpty {
             _ = applyDetectedWorkspace(path: preferredProjectPath, source: source)
@@ -1807,7 +1976,9 @@ public final class AppState {
             return
         }
 
-        if let existing = projects.first(where: { $0.path == path }) {
+        if let existing = projects.first(where: {
+            URL(fileURLWithPath: $0.path).resolvingSymlinksInPath().path == path
+        }) {
             selectedProjectId = existing.id
             navigationSelection = .project(existing.id)
             statusMessage = "Project '\(existing.name)' is already registered"
@@ -1817,6 +1988,8 @@ public final class AppState {
         let pScanner = self.pluginScanner
         let sScanner = self.skillScanner
         let aService = self.projectAuditService
+        let curServers = self.servers
+        let curPlugins = self.plugins
         let existingIds = Set(projects.map(\.id))
         let uniqueId = existingIds.contains(name)
             ? "\(name)_\(PathConstants.stableShortHash(path, length: 6))"
@@ -1859,7 +2032,7 @@ public final class AppState {
             proj.enabledSkillIds.formUnion(SyncEngine.readManifestSkillIds(at: canonicalURL))
 
             let localSkills = sScanner.scanProjectLocalSkills(projectPath: path)
-            let audit = aService.audit(project: proj)
+            let audit = aService.audit(project: proj, servers: curServers, plugins: curPlugins)
             return (proj, localSkills, audit)
         }.value
 
@@ -1881,6 +2054,7 @@ public final class AppState {
 
         let (rescannedServers, _) = await vaultService.scanAndIngestServers(projects: allProjects)
         self.servers = rescannedServers
+        await refreshSafetyAudit(for: newProject)
         await refreshRecommendations(for: newProject.id)
 
         isProjectsFolderAuthorized = true
@@ -1967,6 +2141,74 @@ public final class AppState {
     }
 
     // MARK: - Vault Skill Creation
+
+    /// Formats a YAML frontmatter key/value safely, escaping quotes, colons, special YAML syntax, and newlines.
+    public nonisolated static func yamlFrontmatterField(key: String, value: String, allowMultiline: Bool = false) -> String {
+        let normalized = value
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+
+        if normalized.contains("\n") {
+            if allowMultiline {
+                let indented = normalized
+                    .split(separator: "\n", omittingEmptySubsequences: false)
+                    .map { "  \($0)" }
+                    .joined(separator: "\n")
+                return "\(key): >-\n\(indented)"
+            } else {
+                let collapsed = normalized
+                    .split(separator: "\n", omittingEmptySubsequences: true)
+                    .map { $0.trimmingCharacters(in: .whitespaces) }
+                    .joined(separator: " ")
+                return "\(key): \(yamlDoubleQuotedScalar(collapsed))"
+            }
+        }
+
+        if needsYAMLQuoting(normalized) {
+            return "\(key): \(yamlDoubleQuotedScalar(normalized))"
+        }
+        return "\(key): \(normalized)"
+    }
+
+    private nonisolated static func needsYAMLQuoting(_ value: String) -> Bool {
+        if value.isEmpty { return true }
+        if value != value.trimmingCharacters(in: .whitespacesAndNewlines) { return true }
+        let lower = value.lowercased()
+        if ["true", "false", "null", "~", "yes", "no", "on", "off"].contains(lower) {
+            return true
+        }
+        if let first = value.first, "-?:,[]{}#&*!|>'\"%@`".contains(first) {
+            return true
+        }
+        if value.contains(": ") || value.hasSuffix(":") || value.contains(" #")
+            || value.contains("\"") || value.contains("'")
+            || value.contains("\\") || value.contains("\t")
+            || value.contains("{") || value.contains("}")
+            || value.contains("[") || value.contains("]")
+            || value.contains("---") {
+            return true
+        }
+        return false
+    }
+
+    private nonisolated static func yamlDoubleQuotedScalar(_ value: String) -> String {
+        var escaped = ""
+        escaped.reserveCapacity(value.count + 4)
+        escaped.append("\"")
+        for ch in value {
+            switch ch {
+            case "\\": escaped.append("\\\\")
+            case "\"": escaped.append("\\\"")
+            case "\n": escaped.append("\\n")
+            case "\r": escaped.append("\\r")
+            case "\t": escaped.append("\\t")
+            default: escaped.append(ch)
+            }
+        }
+        escaped.append("\"")
+        return escaped
+    }
+
     @discardableResult
     public func createVaultSkill(
         id: String,
@@ -2000,10 +2242,12 @@ public final class AppState {
         if let initialContent, !initialContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             markdown = initialContent
         } else {
+            let nameField = Self.yamlFrontmatterField(key: "name", value: displayName, allowMultiline: false)
+            let descField = Self.yamlFrontmatterField(key: "description", value: description, allowMultiline: true)
             markdown = """
             ---
-            name: \(displayName)
-            description: \(description)
+            \(nameField)
+            \(descField)
             ---
 
             # \(displayName)
@@ -2030,11 +2274,12 @@ public final class AppState {
         )
 
         // Instant reactivity in memory
+        invalidateSkillPreview(id: cleanId)
         skills.removeAll { $0.id == cleanId }
         skills.append(newSkill)
         skills.sort { $0.name.lowercased() < $1.name.lowercased() }
 
-        reloadSkills()
+        reloadSkills(syncUpdatedSkillId: cleanId)
 
         logSyncEvent(
             status: .success,
@@ -2081,10 +2326,11 @@ public final class AppState {
     }
 
     private func finalizeImportedSkill(_ imported: SkillDefinition, sourceLabel: String) {
+        invalidateSkillPreview(id: imported.id)
         skills.removeAll { $0.id == imported.id }
         skills.append(imported)
         skills.sort { $0.name.lowercased() < $1.name.lowercased() }
-        reloadSkills()
+        reloadSkills(syncUpdatedSkillId: imported.id)
         logSyncEvent(
             status: .success,
             category: .vault,
@@ -2124,6 +2370,7 @@ public final class AppState {
         )
 
         let updatedTarget = projects[targetIndex]
+        markProjectMutated(updatedTarget.id)
         triggerProjectSync(project: updatedTarget, debounceNanoseconds: 0)
         logSyncEvent(
             status: .info,

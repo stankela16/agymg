@@ -15,6 +15,8 @@ public final class WindowRouter {
     @ObservationIgnored
     private nonisolated(unsafe) var willCloseObserver: NSObjectProtocol?
     @ObservationIgnored
+    private nonisolated(unsafe) var didBecomeKeyObserver: NSObjectProtocol?
+    @ObservationIgnored
     public var activationPolicyHandler: ((NSApplication.ActivationPolicy) -> Void)?
 
     public var openControlCenter: (() -> Void)?
@@ -40,7 +42,7 @@ public final class WindowRouter {
         self.showDockIconWhenClosed = (userDefaults.object(forKey: Self.showDockIconWhenClosedDefaultsKey) as? Bool) ?? false
 
         if observeWindowLifecycle && !PathConstants.isRunningUnderTests {
-            installWindowCloseObserver()
+            installWindowLifecycleObservers()
         }
     }
 
@@ -48,18 +50,34 @@ public final class WindowRouter {
         if let willCloseObserver {
             NotificationCenter.default.removeObserver(willCloseObserver)
         }
+        if let didBecomeKeyObserver {
+            NotificationCenter.default.removeObserver(didBecomeKeyObserver)
+        }
     }
 
-    private func installWindowCloseObserver() {
-        guard willCloseObserver == nil else { return }
-        willCloseObserver = NotificationCenter.default.addObserver(
-            forName: NSWindow.willCloseNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] notification in
-            guard let closingWindow = notification.object as? NSWindow else { return }
-            MainActor.assumeIsolated {
-                self?.handleWindowWillClose(closingWindow)
+    private func installWindowLifecycleObservers() {
+        if willCloseObserver == nil {
+            willCloseObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.willCloseNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] notification in
+                guard let closingWindow = notification.object as? NSWindow else { return }
+                MainActor.assumeIsolated {
+                    self?.handleWindowWillClose(closingWindow)
+                }
+            }
+        }
+        if didBecomeKeyObserver == nil {
+            didBecomeKeyObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.didBecomeKeyNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] notification in
+                guard let keyWindow = notification.object as? NSWindow else { return }
+                MainActor.assumeIsolated {
+                    self?.handleWindowDidBecomeKey(keyWindow)
+                }
             }
         }
     }
@@ -70,7 +88,9 @@ public final class WindowRouter {
             return
         }
         guard !PathConstants.isRunningUnderTests else { return }
-        app.setActivationPolicy(policy)
+        if app.activationPolicy() != policy {
+            app.setActivationPolicy(policy)
+        }
     }
 
     public func applyInitialActivationPolicy(app: NSApplication = .shared) {
@@ -80,18 +100,70 @@ public final class WindowRouter {
     public func syncActivationPolicyForCurrentWindows(app: NSApplication = .shared) {
         if showDockIconWhenClosed {
             applyActivationPolicy(.regular, app: app)
-        } else if findControlCenterWindow(in: app) == nil {
+        } else if !hasAnyAppWindowOpen(in: app) {
             applyActivationPolicy(.accessory, app: app)
         }
     }
 
-    public func handleWindowWillClose(_ closingWindow: NSWindow, in app: NSApplication = .shared) {
-        guard isControlCenterWindow(closingWindow), !showDockIconWhenClosed else { return }
-        let anotherControlCenterOpen = app.windows.contains { window in
-            window !== closingWindow && (window.isVisible || window.isMiniaturized) && isControlCenterWindow(window)
+    public func handleSettingsWindowDidAppear(in app: NSApplication = .shared) {
+        dismissPopover(in: app)
+        applyActivationPolicy(.regular, app: app)
+        if !PathConstants.isRunningUnderTests, !app.isActive {
+            app.activate(ignoringOtherApps: true)
         }
-        guard !anotherControlCenterOpen else { return }
+    }
+
+    public func handleWindowDidBecomeKey(_ window: NSWindow, in app: NSApplication = .shared) {
+        if isSettingsWindow(window) {
+            handleSettingsWindowDidAppear(in: app)
+        }
+    }
+
+    public func handleWindowWillClose(_ closingWindow: NSWindow, in app: NSApplication = .shared) {
+        guard isControlCenterWindow(closingWindow) || isSettingsWindow(closingWindow),
+              !showDockIconWhenClosed else {
+            return
+        }
+        guard !hasAnyAppWindowOpen(excluding: closingWindow, in: app) else { return }
         applyActivationPolicy(.accessory, app: app)
+    }
+
+    public func isSettingsWindow(_ window: NSWindow) -> Bool {
+        guard window.level != .statusBar,
+              !window.className.contains("MenuBar"),
+              !window.className.contains("Popover") else {
+            return false
+        }
+        if window is NSOpenPanel || window is NSSavePanel {
+            return false
+        }
+        if window is NSPanel, window.level == .floating {
+            return false
+        }
+        if let id = window.identifier?.rawValue {
+            if id == "control-center" || id.contains("control-center") {
+                return false
+            }
+            if id == "com_apple_SwiftUI_Settings_window" || id.contains("SwiftUI_Settings") {
+                return true
+            }
+        }
+        return window.title == "Settings" || window.title == "Preferences"
+    }
+
+    public func findSettingsWindow(in app: NSApplication = .shared) -> NSWindow? {
+        app.windows.first { window in
+            guard window.isVisible || window.isMiniaturized else { return false }
+            return isSettingsWindow(window)
+        }
+    }
+
+    public func hasAnyAppWindowOpen(excluding excludedWindow: NSWindow? = nil, in app: NSApplication = .shared) -> Bool {
+        app.windows.contains { window in
+            window !== excludedWindow
+                && (window.isVisible || window.isMiniaturized)
+                && (isControlCenterWindow(window) || isSettingsWindow(window))
+        }
     }
 
     public func dismissPopover(in app: NSApplication = .shared) {
@@ -163,19 +235,23 @@ public final class WindowRouter {
 
     public func triggerOpen(in app: NSApplication = .shared) {
         dismissPopover(in: app)
-        applyActivationPolicy(.regular, app: app)
-        if !PathConstants.isRunningUnderTests {
-            app.activate(ignoringOtherApps: true)
-        }
 
         if let existing = findControlCenterWindow(in: app) {
+            applyActivationPolicy(.regular, app: app)
+            if !PathConstants.isRunningUnderTests {
+                app.activate(ignoringOtherApps: true)
+            }
             if existing.isMiniaturized {
                 existing.deminiaturize(nil)
             }
             existing.makeKeyAndOrderFront(nil)
             existing.orderFrontRegardless()
-        } else {
-            openControlCenter?()
+        } else if let openControlCenter {
+            applyActivationPolicy(.regular, app: app)
+            if !PathConstants.isRunningUnderTests {
+                app.activate(ignoringOtherApps: true)
+            }
+            openControlCenter()
         }
     }
 

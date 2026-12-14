@@ -106,6 +106,8 @@ public final class ProjectFolderAccessManager: @unchecked Sendable {
         defaults.set(true, forKey: Self.userDefaultsKey)
         if let bookmark {
             defaults.set(bookmark, forKey: Self.bookmarkKey)
+        } else {
+            defaults.removeObject(forKey: Self.bookmarkKey)
         }
         defaults.set(canonicalURL.path, forKey: Self.pathKey)
     }

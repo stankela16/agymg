@@ -44,6 +44,28 @@ public struct StackPresetService: Sendable {
         )
     ]
 
+    public static let builtInPresetIds: Set<String> = Set(builtInPresets.map(\.id))
+
+    /// Ensures a custom preset ID can never collide with a built-in preset ID.
+    public static func disambiguatedCustomPresetId(from rawId: String) -> String {
+        let trimmed = rawId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return "preset-\(UUID().uuidString.prefix(6).lowercased())"
+        }
+        if builtInPresetIds.contains(trimmed) {
+            return "custom-\(trimmed)"
+        }
+        return trimmed
+    }
+
+    private struct LossyPresetEntry: Decodable {
+        let preset: StackPreset?
+
+        init(from decoder: Decoder) throws {
+            self.preset = try? StackPreset(from: decoder)
+        }
+    }
+
     private static let excludedMetaSkills: Set<String> = [
         "ask", "vault", "handoff", "grill-plan", "boost-mode",
         "skill-creator", "consult-claude", "consult-antigravity",
@@ -56,12 +78,7 @@ public struct StackPresetService: Sendable {
         do {
             return try FileLock.withFileLock(at: fileURL, shared: true) {
                 let data = try Data(contentsOf: fileURL)
-                let decoded = try JSONDecoder().decode([StackPreset].self, from: data)
-                return decoded.map { preset in
-                    var copy = preset
-                    copy.isBuiltIn = false
-                    return copy
-                }.sorted { $0.name.lowercased() < $1.name.lowercased() }
+                return try Self.decodeCustomPresets(from: data, sourcePath: fileURL.path)
             }
         } catch {
             PersistentLogger.shared.error("Failed to load custom presets from \(fileURL.path): \(error.localizedDescription)", category: "presets")
@@ -69,10 +86,45 @@ public struct StackPresetService: Sendable {
         }
     }
 
+    private static func decodeCustomPresets(from data: Data, sourcePath: String) throws -> [StackPreset] {
+        let entries = try JSONDecoder().decode([LossyPresetEntry].self, from: data)
+        var droppedCount = 0
+        var seenIds: Set<String> = []
+        var result: [StackPreset] = []
+
+        for entry in entries {
+            guard var preset = entry.preset,
+                  !preset.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                droppedCount += 1
+                continue
+            }
+            preset.isBuiltIn = false
+            if builtInPresetIds.contains(preset.id) {
+                preset.id = disambiguatedCustomPresetId(from: preset.id)
+            }
+            if seenIds.insert(preset.id).inserted {
+                result.append(preset)
+            }
+        }
+
+        if droppedCount > 0 {
+            PersistentLogger.shared.error("Skipped \(droppedCount) malformed custom preset entr\(droppedCount == 1 ? "y" : "ies") in \(sourcePath)", category: "presets")
+        }
+        return result.sorted { $0.name.lowercased() < $1.name.lowercased() }
+    }
+
     public func saveCustomPresets(_ presets: [StackPreset], to fileURL: URL = PathConstants.vaultPresetsFile) throws {
-        let customOnly = presets
-            .filter { !$0.isBuiltIn }
-            .sorted { $0.name.lowercased() < $1.name.lowercased() }
+        var seenIds: Set<String> = []
+        var customOnly: [StackPreset] = []
+        for preset in presets where !preset.isBuiltIn {
+            var sanitized = preset
+            sanitized.isBuiltIn = false
+            sanitized.id = Self.disambiguatedCustomPresetId(from: sanitized.id)
+            if seenIds.insert(sanitized.id).inserted {
+                customOnly.append(sanitized)
+            }
+        }
+        customOnly.sort { $0.name.lowercased() < $1.name.lowercased() }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         let data = try encoder.encode(customOnly)
@@ -83,22 +135,54 @@ public struct StackPresetService: Sendable {
     }
 
     public func allPresets(customFileURL: URL = PathConstants.vaultPresetsFile) -> [StackPreset] {
-        Self.builtInPresets + loadCustomPresets(from: customFileURL)
+        var seenIds = Self.builtInPresetIds
+        var combined = Self.builtInPresets
+        for custom in loadCustomPresets(from: customFileURL) where seenIds.insert(custom.id).inserted {
+            combined.append(custom)
+        }
+        return combined
     }
 
     public func upsertCustomPreset(_ preset: StackPreset, fileURL: URL = PathConstants.vaultPresetsFile) throws {
-        var existing = loadCustomPresets(from: fileURL)
         var sanitized = preset
         sanitized.isBuiltIn = false
-        existing.removeAll { $0.id == sanitized.id }
-        existing.append(sanitized)
-        try saveCustomPresets(existing, to: fileURL)
+        sanitized.id = Self.disambiguatedCustomPresetId(from: sanitized.id)
+
+        try FileLock.withFileLock(at: fileURL) {
+            var existing: [StackPreset] = []
+            if FileManager.default.fileExists(atPath: fileURL.path),
+               let data = try? Data(contentsOf: fileURL),
+               let decoded = try? Self.decodeCustomPresets(from: data, sourcePath: fileURL.path) {
+                existing = decoded
+            }
+            existing.removeAll { $0.id == sanitized.id }
+            existing.append(sanitized)
+            existing.sort { $0.name.lowercased() < $1.name.lowercased() }
+
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+            let encoded = try encoder.encode(existing)
+            try PathConstants.writeSecureData(encoded, to: fileURL, permissions: 0o600)
+        }
     }
 
     public func deleteCustomPreset(id: String, fileURL: URL = PathConstants.vaultPresetsFile) throws {
-        var existing = loadCustomPresets(from: fileURL)
-        existing.removeAll { $0.id == id }
-        try saveCustomPresets(existing, to: fileURL)
+        guard !Self.builtInPresetIds.contains(id) else { return }
+        try FileLock.withFileLock(at: fileURL) {
+            var existing: [StackPreset] = []
+            if FileManager.default.fileExists(atPath: fileURL.path),
+               let data = try? Data(contentsOf: fileURL),
+               let decoded = try? Self.decodeCustomPresets(from: data, sourcePath: fileURL.path) {
+                existing = decoded
+            }
+            existing.removeAll { $0.id == id }
+            existing.sort { $0.name.lowercased() < $1.name.lowercased() }
+
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+            let encoded = try encoder.encode(existing)
+            try PathConstants.writeSecureData(encoded, to: fileURL, permissions: 0o600)
+        }
     }
 
     /// Dynamically resolves a preset's explicit IDs and keyword tags to the resources actually present in the Vault.
@@ -182,7 +266,7 @@ public struct StackPresetService: Sendable {
             availablePlugins: availablePlugins
         )
         var updated = project
-        if replaceExisting || preset.id == "minimal-clean" {
+        if replaceExisting || (preset.isBuiltIn && preset.id == "minimal-clean") {
             updated.enabledMCPServerIds = resolved.matchedMCPServerIds
             updated.enabledSkillIds = resolved.matchedSkillIds
             updated.enabledPluginIds = resolved.matchedPluginIds

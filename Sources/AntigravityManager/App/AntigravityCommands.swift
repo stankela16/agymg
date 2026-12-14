@@ -97,28 +97,16 @@ public struct AntigravityCommands: Commands {
 
         // MARK: - View Menu (v2.0 Library & Health Navigation + Quick-Switcher + Inspector)
         CommandGroup(before: .sidebar) {
-            Toggle("MCP Servers", isOn: Binding(
-                get: { state.navigationSelection == .libraryMCPs },
-                set: { if $0 { state.navigationSelection = .libraryMCPs; WindowRouter.triggerOpen() } }
-            ))
+            Toggle("MCP Servers", isOn: Self.sectionBinding(.libraryMCPs, state: state))
             .keyboardShortcut("1", modifiers: [.command])
 
-            Toggle("Skills", isOn: Binding(
-                get: { state.navigationSelection == .librarySkills },
-                set: { if $0 { state.navigationSelection = .librarySkills; WindowRouter.triggerOpen() } }
-            ))
+            Toggle("Skills", isOn: Self.sectionBinding(.librarySkills, state: state))
             .keyboardShortcut("2", modifiers: [.command])
 
-            Toggle("Plugins", isOn: Binding(
-                get: { state.navigationSelection == .libraryPlugins },
-                set: { if $0 { state.navigationSelection = .libraryPlugins; WindowRouter.triggerOpen() } }
-            ))
+            Toggle("Plugins", isOn: Self.sectionBinding(.libraryPlugins, state: state))
             .keyboardShortcut("3", modifiers: [.command])
 
-            Toggle("Health & Diagnostics", isOn: Binding(
-                get: { state.navigationSelection == .health },
-                set: { if $0 { state.navigationSelection = .health; WindowRouter.triggerOpen() } }
-            ))
+            Toggle("Health & Diagnostics", isOn: Self.sectionBinding(.health, state: state))
             .keyboardShortcut("4", modifiers: [.command])
 
             Divider()
@@ -161,5 +149,16 @@ public struct AntigravityCommands: Commands {
                 }
             }
         }
+    }
+
+    @MainActor
+    internal static func sectionBinding(_ section: NavigationSection, state: AppState) -> Binding<Bool> {
+        Binding(
+            get: { state.navigationSelection == section },
+            set: { _ in
+                state.navigationSelection = section
+                WindowRouter.triggerOpen()
+            }
+        )
     }
 }

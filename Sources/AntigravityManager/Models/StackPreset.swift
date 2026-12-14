@@ -15,6 +15,20 @@ public struct StackPreset: Codable, Identifiable, Sendable, Hashable {
     public var skillKeywords: [String]
     public var pluginKeywords: [String]
 
+    enum CodingKeys: String, CodingKey {
+        case id
+        case name
+        case summary
+        case iconName
+        case isBuiltIn
+        case mcpServerIds
+        case skillIds
+        case pluginIds
+        case mcpKeywords
+        case skillKeywords
+        case pluginKeywords
+    }
+
     public init(
         id: String,
         name: String,
@@ -39,6 +53,21 @@ public struct StackPreset: Codable, Identifiable, Sendable, Hashable {
         self.mcpKeywords = mcpKeywords
         self.skillKeywords = skillKeywords
         self.pluginKeywords = pluginKeywords
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        name = try container.decode(String.self, forKey: .name)
+        summary = try container.decodeIfPresent(String.self, forKey: .summary) ?? ""
+        iconName = try container.decodeIfPresent(String.self, forKey: .iconName) ?? "square.stack.3d.up"
+        isBuiltIn = try container.decodeIfPresent(Bool.self, forKey: .isBuiltIn) ?? false
+        mcpServerIds = try container.decodeIfPresent([String].self, forKey: .mcpServerIds) ?? []
+        skillIds = try container.decodeIfPresent([String].self, forKey: .skillIds) ?? []
+        pluginIds = try container.decodeIfPresent([String].self, forKey: .pluginIds) ?? []
+        mcpKeywords = try container.decodeIfPresent([String].self, forKey: .mcpKeywords) ?? []
+        skillKeywords = try container.decodeIfPresent([String].self, forKey: .skillKeywords) ?? []
+        pluginKeywords = try container.decodeIfPresent([String].self, forKey: .pluginKeywords) ?? []
     }
 }
 

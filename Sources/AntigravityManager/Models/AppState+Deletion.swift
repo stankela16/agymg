@@ -3,6 +3,7 @@ import Foundation
 extension AppState {
     // MARK: - Permanent Deletion
     public func deleteServer(id: String) async {
+        cancelAllSyncTasksForMutation()
         markLocalWrite()
         servers.removeAll { $0.id == id }
         globalServerIds.remove(id)
@@ -23,7 +24,9 @@ extension AppState {
     }
 
     public func deleteSkill(id: String) async {
+        cancelAllSyncTasksForMutation()
         markLocalWrite()
+        invalidateSkillPreview(id: id)
         skills.removeAll { $0.id == id }
         globalSkillIds.remove(id)
         for i in 0..<projects.count {
@@ -43,6 +46,7 @@ extension AppState {
     }
 
     public func deletePlugin(id: String) async {
+        cancelAllSyncTasksForMutation()
         markLocalWrite()
         let remainingPlugins = plugins.filter { $0.id != id }
         var remainingBundled = cachedBundledMCPEntries
@@ -67,8 +71,10 @@ extension AppState {
     }
 
     public func removeProject(id: String) async {
+        cancelAllSyncTasksForMutation()
         markLocalWrite()
         projects.removeAll { $0.id == id }
+        projectMutationVersions.removeValue(forKey: id)
         projectLocalSkills.removeValue(forKey: id)
         projectSafetyAudits.removeValue(forKey: id)
         projectRecommendations.removeValue(forKey: id)
