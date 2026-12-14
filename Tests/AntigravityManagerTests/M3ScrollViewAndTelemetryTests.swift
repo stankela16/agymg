@@ -362,14 +362,17 @@ final class M3ScrollViewAndTelemetryTests: XCTestCase {
         XCTAssertNotNil(emptyView.body)
     }
 
-    // MARK: - 8. ControlCenterSidebar SYSTEM Section Exposes Sync Logs
+    // MARK: - 8. ControlCenterSidebar 3-Pillar Structure (Workspaces / Library / Health & Activity)
 
     func testControlCenterSidebarSystemSectionIncludesSyncLogs() throws {
         let sidebarFilePath = repoRoot.appendingPathComponent("Sources/AntigravityManager/Views/Components/ControlCenterSidebar.swift").path
         let content = try String(contentsOfFile: sidebarFilePath, encoding: .utf8)
 
-        XCTAssertTrue(content.contains("title: \"Sync Logs\""), "Sidebar must contain 'Sync Logs' item")
-        XCTAssertTrue(content.contains("section: .syncLogs"), "Sidebar must route to .syncLogs")
+        XCTAssertTrue(content.contains("Text(\"WORKSPACES\")"), "Sidebar must expose Workspaces pillar")
+        XCTAssertTrue(content.contains("Text(\"LIBRARY\")"), "Sidebar must expose Library pillar")
+        XCTAssertTrue(content.contains("Text(\"HEALTH\")"), "Sidebar must expose Health pillar")
+        XCTAssertTrue(content.contains("Text(\"Health & Activity\")"), "Sidebar must contain 'Health & Activity' item")
+        XCTAssertTrue(content.contains(".tag(NavigationSection.health)"), "Sidebar must route Health & Activity to .health")
     }
 
     // MARK: - 9. ControlCenterView Renders SyncLogsView For .syncLogs Route

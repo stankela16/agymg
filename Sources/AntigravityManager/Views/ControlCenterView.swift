@@ -10,9 +10,6 @@ public struct ControlCenterView: View {
     @State private var inspectedResource: InspectedLibraryResource? = nil
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @State private var isInspectorPresented: Bool = false
-    @State private var isOnboardingBannerDismissed: Bool = false
-    @State private var suggestedProjectsFolderURL: URL? = nil
-    @State private var suggestedProjectsFolderLabel: String = "~/Developer"
 
     public init(state: AppState) {
         self.state = state
@@ -36,9 +33,7 @@ public struct ControlCenterView: View {
         } detail: {
             ZStack(alignment: .bottom) {
                 VStack(spacing: 0) {
-                    if !state.isProjectsFolderAuthorized && !isOnboardingBannerDismissed {
-                        nonBlockingOnboardingBanner
-                    }
+                    ProjectsFolderSetupBanner(state: state)
 
                     detailContent
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -86,9 +81,6 @@ public struct ControlCenterView: View {
         .alert(item: $deletionTarget) { target in
             deletionAlert(for: target)
         }
-        .task {
-            await resolveSuggestedProjectsFolder()
-        }
         .onAppear {
             normalizeLegacyLandingSelection()
             consumeRequestedSkillToEdit()
@@ -101,74 +93,6 @@ public struct ControlCenterView: View {
                 isInspectorPresented.toggle()
             }
         }
-    }
-
-    // MARK: - Non-Blocking Onboarding Banner
-
-    private var nonBlockingOnboardingBanner: some View {
-        HStack(spacing: DesignTokens.Spacing.sm) {
-            Image(systemName: "folder.badge.plus")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(Color.accentColor)
-                .accessibilityHidden(true)
-
-            Text("Connect \(suggestedProjectsFolderLabel) to auto-sync your repositories")
-                .font(DesignTokens.Typography.rowTitleCompact)
-                .foregroundStyle(Color.primary)
-                .lineLimit(1)
-
-            Spacer(minLength: DesignTokens.Spacing.xs)
-
-            Button {
-                Task {
-                    if let folderURL = suggestedProjectsFolderURL {
-                        ProjectFolderAccessManager.shared.saveAuthorization(url: folderURL)
-                        await state.applyAuthorizedDirectory(url: folderURL, updateAuthorizationState: true)
-                    } else {
-                        _ = await state.authorizeProjectsFolder()
-                    }
-                }
-            } label: {
-                Text("Connect")
-                    .font(DesignTokens.Typography.metaMedium)
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
-            .disabled(state.isAuthorizingFolder)
-            .help("Connect \(suggestedProjectsFolderLabel) for automatic workspace discovery")
-            .accessibilityLabel("Connect \(suggestedProjectsFolderLabel)")
-
-            Button {
-                Task {
-                    _ = await state.authorizeProjectsFolder()
-                }
-            } label: {
-                Text("Choose Folder…")
-                    .font(DesignTokens.Typography.metaMedium)
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .disabled(state.isAuthorizingFolder)
-            .help("Choose a custom projects folder")
-            .accessibilityLabel("Choose Projects Folder")
-
-            Button {
-                withAnimation(DesignTokens.snappySpring) {
-                    isOnboardingBannerDismissed = true
-                }
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Color.secondary)
-            }
-            .buttonStyle(.plain)
-            .help("Dismiss banner for now")
-            .accessibilityLabel("Dismiss projects folder banner")
-        }
-        .padding(.horizontal, DesignTokens.Spacing.md)
-        .padding(.vertical, DesignTokens.Spacing.xs)
-        .background(Color.accentColor.opacity(0.08))
-        .overlay(Divider().background(DesignTokens.separator), alignment: .bottom)
     }
 
     // MARK: - Undo / Feedback Toast
@@ -233,19 +157,6 @@ public struct ControlCenterView: View {
                 state.navigationSelection = .libraryMCPs
             }
         }
-    }
-
-    private func resolveSuggestedProjectsFolder() async {
-        let resolved = await Task.detached(priority: .utility) { () -> (URL?, String) in
-            let url = PathConstants.defaultProjectsDirectory
-            var isDir: ObjCBool = false
-            let exists = FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) && isDir.boolValue
-            let label = MCPServerDefinition.abbreviatingHome(url.path)
-            return (exists ? url : nil, label.isEmpty ? "~/Developer" : label)
-        }.value
-        guard !Task.isCancelled else { return }
-        suggestedProjectsFolderURL = resolved.0
-        suggestedProjectsFolderLabel = resolved.1
     }
 
     private func consumeRequestedSkillToEdit() {

@@ -26,6 +26,7 @@ private enum ProjectsFolderDetector {
 
     nonisolated static func hasConnectedProjectsFolder() -> Bool {
         ProjectFolderAccessManager.shared.hasSavedFolderAuthorization
+            || ProjectFolderAccessManager.shared.authorizedDirectoryURL != nil
     }
 }
 
