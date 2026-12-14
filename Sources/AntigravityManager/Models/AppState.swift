@@ -423,34 +423,60 @@ public final class AppState {
               Bundle.main.bundleURL.pathExtension == "app" else {
             return
         }
-        let title = "\(pulse.harness.displayName) Waiting for Approval"
-        let subtitle = pulse.projectName
-        let body = pulse.lastActionSummary
-        let identifier = "agymg.pulse.\(pulse.id)"
+        Self.deliverAgentApprovalNotification(
+            identifier: "agymg.pulse.\(pulse.id)",
+            title: "\(pulse.harness.displayName) Waiting for Approval",
+            subtitle: pulse.projectName,
+            body: pulse.lastActionSummary
+        )
+    }
 
-        Task { @MainActor in
-            let center = UNUserNotificationCenter.current()
-            let settings = await center.notificationSettings()
-            let shouldPost: Bool
+    private nonisolated static func deliverAgentApprovalNotification(
+        identifier: String,
+        title: String,
+        subtitle: String,
+        body: String
+    ) {
+        UNUserNotificationCenter.current().getNotificationSettings { settings in
             switch settings.authorizationStatus {
             case .authorized, .provisional, .ephemeral:
-                shouldPost = true
+                Self.scheduleAgentApprovalNotification(
+                    identifier: identifier,
+                    title: title,
+                    subtitle: subtitle,
+                    body: body
+                )
             case .notDetermined:
-                shouldPost = (try? await center.requestAuthorization(options: [.alert, .sound])) ?? false
+                UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { granted, _ in
+                    guard granted else { return }
+                    Self.scheduleAgentApprovalNotification(
+                        identifier: identifier,
+                        title: title,
+                        subtitle: subtitle,
+                        body: body
+                    )
+                }
             case .denied:
-                shouldPost = false
+                break
             @unknown default:
-                shouldPost = false
+                break
             }
-            guard shouldPost else { return }
-            let content = UNMutableNotificationContent()
-            content.title = title
-            content.subtitle = subtitle
-            content.body = body
-            content.sound = .default
-            let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
-            try? await center.add(request)
         }
+    }
+
+    private nonisolated static func scheduleAgentApprovalNotification(
+        identifier: String,
+        title: String,
+        subtitle: String,
+        body: String
+    ) {
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.subtitle = subtitle
+        content.body = body
+        content.sound = .default
+        let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(request) { _ in }
     }
 
     // MARK: - Event-Driven Vault File Watcher (Zero Idle Polling)

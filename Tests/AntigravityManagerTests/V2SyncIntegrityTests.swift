@@ -807,7 +807,7 @@ final class V2SyncIntegrityTests: XCTestCase {
           "mcpServers": {
             "linear": {
               "url": "https://mcp.linear.app/mcp",
-              "headers": { "Authorization": "Bearer sk-ant-real-token-1234567890" }
+              "headers": { "Authorization": "Bearer test-fixture-redacted-token-0000" }
             }
           }
         }
