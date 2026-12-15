@@ -138,8 +138,12 @@ public struct InfoPopoverButton: View {
                     Spacer(minLength: 0)
 
                     Button {
+                        let targetTab = guideTab
                         isPresented = false
-                        WindowRouter.shared.requestFeatureGuide(tab: guideTab, openControlCenterIfNeeded: false)
+                        Task { @MainActor in
+                            await Task.yield()
+                            WindowRouter.shared.requestFeatureGuide(tab: targetTab, openControlCenterIfNeeded: false)
+                        }
                     } label: {
                         Text("Open Full Guide →")
                             .font(DesignTokens.Typography.metaMedium)

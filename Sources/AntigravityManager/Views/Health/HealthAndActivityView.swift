@@ -78,6 +78,7 @@ public struct HealthAndActivityView: View {
         }
         .background(DesignTokens.windowBackground)
         .onAppear {
+            GuidanceStore.shared.markMilestone(.checkedHealthOrInspector)
             if let activeId = state.selectedProjectId,
                state.projects.contains(where: { $0.id == activeId }) {
                 selectedContextScopeId = activeId
@@ -143,43 +144,50 @@ public struct HealthAndActivityView: View {
         let runningCount = state.runningPulses.count
 
         return VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
-            HStack(spacing: DesignTokens.Spacing.xs) {
-                Image(systemName: "waveform.path.ecg")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(waitingCount > 0 ? DesignTokens.Colors.statusWarning : Color.accentColor)
-                    .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: DesignTokens.Spacing.xxs) {
+                HStack(spacing: DesignTokens.Spacing.xs) {
+                    Image(systemName: "waveform.path.ecg")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(waitingCount > 0 ? DesignTokens.Colors.statusWarning : Color.accentColor)
+                        .accessibilityHidden(true)
 
-                Text("Live Agent Pulse")
-                    .font(DesignTokens.Typography.sectionTitle)
-                    .foregroundStyle(Color.primary)
+                    Text("Live Agent Pulse")
+                        .font(DesignTokens.Typography.sectionTitle)
+                        .foregroundStyle(Color.primary)
 
-                if waitingCount > 0 {
-                    statusPill(
-                        "\(waitingCount) waiting",
-                        color: DesignTokens.Colors.statusWarning,
-                        background: DesignTokens.Colors.statusWarningBg
-                    )
+                    if waitingCount > 0 {
+                        statusPill(
+                            "\(waitingCount) waiting",
+                            color: DesignTokens.Colors.statusWarning,
+                            background: DesignTokens.Colors.statusWarningBg
+                        )
+                    }
+                    if runningCount > 0 {
+                        statusPill(
+                            "\(runningCount) running",
+                            color: DesignTokens.Colors.statusSuccess,
+                            background: DesignTokens.Colors.statusSuccessBg
+                        )
+                    }
+
+                    Spacer()
+
+                    Button {
+                        Task { await state.refreshAgentPulses() }
+                    } label: {
+                        Label("Refresh", systemImage: "arrow.clockwise")
+                            .font(DesignTokens.Typography.metaMedium)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("Scan recent Antigravity, Claude Code, and OpenCode sessions")
+                    .accessibilityLabel("Refresh Live Agent Pulse")
                 }
-                if runningCount > 0 {
-                    statusPill(
-                        "\(runningCount) running",
-                        color: DesignTokens.Colors.statusSuccess,
-                        background: DesignTokens.Colors.statusSuccessBg
-                    )
-                }
 
-                Spacer()
-
-                Button {
-                    Task { await state.refreshAgentPulses() }
-                } label: {
-                    Label("Refresh", systemImage: "arrow.clockwise")
-                        .font(DesignTokens.Typography.metaMedium)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .help("Scan recent Antigravity, Claude Code, and OpenCode sessions")
-                .accessibilityLabel("Refresh Live Agent Pulse")
+                Text("Live status of Antigravity, Claude Code, and OpenCode sessions — jump straight to any agent waiting for approval.")
+                    .font(DesignTokens.Typography.meta)
+                    .foregroundStyle(Color.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             if pulses.isEmpty {
@@ -317,50 +325,82 @@ public struct HealthAndActivityView: View {
         let visibleProjectDormant = scanned ? summary.dormantProjectTotalCount : 0
 
         return VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
-            HStack(spacing: DesignTokens.Spacing.xs) {
-                Image(systemName: "gauge.with.dots.needle.33percent")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(healthColor)
-                    .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: DesignTokens.Spacing.xxs) {
+                HStack(spacing: DesignTokens.Spacing.xs) {
+                    Image(systemName: "gauge.with.dots.needle.33percent")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(healthColor)
+                        .accessibilityHidden(true)
 
-                Text("Context Diet & Tool Ceiling")
-                    .font(DesignTokens.Typography.sectionTitle)
-                    .foregroundStyle(Color.primary)
+                    Text("Context Diet & Tool Ceiling")
+                        .font(DesignTokens.Typography.sectionTitle)
+                        .foregroundStyle(Color.primary)
 
-                statusPill(summary.health.badgeLabel, color: healthColor, background: healthBg)
+                    statusPill(summary.health.badgeLabel, color: healthColor, background: healthBg)
 
-                Spacer()
+                    InfoPopoverButton(
+                        title: "Context Diet & Tool Ceiling",
+                        summary: "Tracks active startup tools and token overhead across Global Core or any workspace so agents stay fast and dependable.",
+                        points: [
+                            InfoPopoverPoint(
+                                icon: "gauge.with.dots.needle.33percent",
+                                heading: "Antigravity 100-Tool Limit",
+                                detail: "Antigravity drops or fails to load MCP tools beyond 100 active tools. Move repo-specific servers out of Global Core."
+                            ),
+                            InfoPopoverPoint(
+                                icon: "text.magnifyingglass",
+                                heading: "Claude Code Deferred Search",
+                                detail: "When eager MCP schemas exceed 10k tokens, Claude Code defers tool definitions on demand to protect your context window."
+                            ),
+                            InfoPopoverPoint(
+                                icon: "clock.arrow.circlepath",
+                                heading: "Safe Non-Destructive Dormant Pruning",
+                                detail: "Flags active tools with 0 calls over the last 30 days so you can uncheck unused ones in one click."
+                            )
+                        ],
+                        reassuranceNote: "Disabling dormant tools only unchecks them from active scopes — everything remains safely stored in your Master Vault.",
+                        guideTab: .playbooks,
+                        helpText: "Learn about the 100-tool limit, Claude Code Deferred Search, and safe dormant pruning"
+                    )
 
-                Picker("Scope", selection: $selectedContextScopeId) {
-                    Text("Global Core").tag("__global__")
-                    if !state.projects.isEmpty {
-                        Divider()
-                        ForEach(state.projects) { project in
-                            Text(project.name).tag(project.id)
+                    Spacer()
+
+                    Picker("Scope", selection: $selectedContextScopeId) {
+                        Text("Global Core").tag("__global__")
+                        if !state.projects.isEmpty {
+                            Divider()
+                            ForEach(state.projects) { project in
+                                Text(project.name).tag(project.id)
+                            }
                         }
                     }
-                }
-                .labelsHidden()
-                .pickerStyle(.menu)
-                .frame(maxWidth: 180)
-                .help("Inspect context footprint for Global Core or a specific workspace")
-                .accessibilityLabel("Context Diet Scope")
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .frame(maxWidth: 180)
+                    .help("Inspect context footprint for Global Core or a specific workspace")
+                    .accessibilityLabel("Context Diet Scope")
 
-                Button {
-                    Task { await state.refreshContextUsage() }
-                } label: {
-                    if state.isRefreshingContextUsage {
-                        ProgressView().controlSize(.mini)
-                    } else {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 12))
+                    Button {
+                        Task { await state.refreshContextUsage() }
+                    } label: {
+                        if state.isRefreshingContextUsage {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 12))
+                        }
                     }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(state.isRefreshingContextUsage)
+                    .help("Re-scan 30-day session transcripts (\(state.contextUsage.scannedSessionsCount) sessions indexed)")
+                    .accessibilityLabel("Refresh context analytics")
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(state.isRefreshingContextUsage)
-                .help("Re-scan 30-day session transcripts (\(state.contextUsage.scannedSessionsCount) sessions indexed)")
-                .accessibilityLabel("Refresh context analytics")
+
+                Text("Track startup tool counts and tokens, and uncheck tools unused over the last 30 days.")
+                    .font(DesignTokens.Typography.meta)
+                    .foregroundStyle(Color.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             VStack(alignment: .leading, spacing: DesignTokens.Spacing.sm) {
@@ -532,75 +572,102 @@ public struct HealthAndActivityView: View {
         let infoIssues = issues.filter { $0.severity == .info }
 
         return VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
-            HStack(spacing: DesignTokens.Spacing.xs) {
-                Image(systemName: issues.isEmpty && driftIssues.isEmpty ? "checkmark.shield.fill" : "exclamationmark.shield.fill")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(
-                        !criticalIssues.isEmpty
-                            ? DesignTokens.Colors.statusError
-                            : ((!issues.isEmpty || !driftIssues.isEmpty) ? DesignTokens.Colors.statusWarning : DesignTokens.Colors.statusSuccess)
+            VStack(alignment: .leading, spacing: DesignTokens.Spacing.xxs) {
+                HStack(spacing: DesignTokens.Spacing.xs) {
+                    Image(systemName: issues.isEmpty && driftIssues.isEmpty ? "checkmark.shield.fill" : "exclamationmark.shield.fill")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(
+                            !criticalIssues.isEmpty
+                                ? DesignTokens.Colors.statusError
+                                : ((!issues.isEmpty || !driftIssues.isEmpty) ? DesignTokens.Colors.statusWarning : DesignTokens.Colors.statusSuccess)
+                        )
+                        .accessibilityHidden(true)
+
+                    Text("Proactive Guardrails")
+                        .font(DesignTokens.Typography.sectionTitle)
+                        .foregroundStyle(Color.primary)
+
+                    if !issues.isEmpty {
+                        statusPill(
+                            "\(issues.count) open",
+                            color: !criticalIssues.isEmpty ? DesignTokens.Colors.statusError : DesignTokens.Colors.statusWarning,
+                            background: !criticalIssues.isEmpty ? DesignTokens.Colors.statusErrorBg : DesignTokens.Colors.statusWarningBg
+                        )
+                    }
+
+                    InfoPopoverButton(
+                        title: "Proactive Guardrails",
+                        summary: "Audits harness configs, OAuth tokens, hooks, symlinks, and permissions automatically so broken tools are caught early.",
+                        points: [
+                            InfoPopoverPoint(
+                                icon: "wand.and.stars",
+                                heading: "Safe Managed Auto-Fix",
+                                detail: "Auto-Fix only updates safe managed config entries, permissions, or duplicate plugin MCPs — never your project source code."
+                            ),
+                            InfoPopoverPoint(
+                                icon: "clock.arrow.2.circlepath",
+                                heading: "Automatic Config Backups",
+                                detail: "Snapshots are created before sync and remediation in ~/.gemini/manager-vault/backups/ so every change is reversible."
+                            )
+                        ],
+                        reassuranceNote: "Non-destructive: checks requiring manual review only provide a safe Reveal in Finder shortcut.",
+                        guideTab: .features,
+                        helpText: "Learn how Proactive Guardrails and Auto-Fix work safely"
                     )
-                    .accessibilityHidden(true)
 
-                Text("Proactive Guardrails")
-                    .font(DesignTokens.Typography.sectionTitle)
-                    .foregroundStyle(Color.primary)
+                    Spacer()
 
-                if !issues.isEmpty {
-                    statusPill(
-                        "\(issues.count) open",
-                        color: !criticalIssues.isEmpty ? DesignTokens.Colors.statusError : DesignTokens.Colors.statusWarning,
-                        background: !criticalIssues.isEmpty ? DesignTokens.Colors.statusErrorBg : DesignTokens.Colors.statusWarningBg
-                    )
-                }
+                    if !fixableGuardrails.isEmpty {
+                        Button {
+                            isFixingAllGuardrails = true
+                            Task {
+                                _ = await state.applyAllSafeGuardrailFixes()
+                                isFixingAllGuardrails = false
+                            }
+                        } label: {
+                            HStack(spacing: DesignTokens.Spacing.xxs) {
+                                if isFixingAllGuardrails {
+                                    ProgressView().controlSize(.mini)
+                                } else {
+                                    Image(systemName: "wand.and.stars")
+                                }
+                                Text("Fix All Safe (\(fixableGuardrails.count))")
+                                    .font(DesignTokens.Typography.metaMedium)
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(isFixingAllGuardrails)
+                        .help("Apply all safe non-destructive fixes with automatic backups")
+                    }
 
-                Spacer()
-
-                if !fixableGuardrails.isEmpty {
                     Button {
-                        isFixingAllGuardrails = true
                         Task {
-                            _ = await state.applyAllSafeGuardrailFixes()
-                            isFixingAllGuardrails = false
+                            await state.refreshGuardrails()
+                            await state.refreshDiagnostics()
                         }
                     } label: {
                         HStack(spacing: DesignTokens.Spacing.xxs) {
-                            if isFixingAllGuardrails {
+                            if state.isScanningGuardrails {
                                 ProgressView().controlSize(.mini)
                             } else {
-                                Image(systemName: "wand.and.stars")
+                                Image(systemName: "arrow.clockwise")
                             }
-                            Text("Fix All Safe (\(fixableGuardrails.count))")
+                            Text("Re-scan")
                                 .font(DesignTokens.Typography.metaMedium)
                         }
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.bordered)
                     .controlSize(.small)
-                    .disabled(isFixingAllGuardrails)
-                    .help("Apply all safe non-destructive fixes with automatic backups")
+                    .disabled(state.isScanningGuardrails)
+                    .help("Re-scan OAuth tokens, hooks, file permissions, symlinks, stale projects, and duplicate MCPs")
+                    .accessibilityLabel("Re-scan Guardrails")
                 }
 
-                Button {
-                    Task {
-                        await state.refreshGuardrails()
-                        await state.refreshDiagnostics()
-                    }
-                } label: {
-                    HStack(spacing: DesignTokens.Spacing.xxs) {
-                        if state.isScanningGuardrails {
-                            ProgressView().controlSize(.mini)
-                        } else {
-                            Image(systemName: "arrow.clockwise")
-                        }
-                        Text("Re-scan")
-                            .font(DesignTokens.Typography.metaMedium)
-                    }
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(state.isScanningGuardrails)
-                .help("Re-scan OAuth tokens, hooks, file permissions, symlinks, stale projects, and duplicate MCPs")
-                .accessibilityLabel("Re-scan Guardrails")
+                Text("Automatic hygiene checks for duplicate plugin MCPs, broken hooks, expired OAuth tokens, and config drift.")
+                    .font(DesignTokens.Typography.meta)
+                    .foregroundStyle(Color.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             if issues.isEmpty && driftIssues.isEmpty {
@@ -776,47 +843,54 @@ public struct HealthAndActivityView: View {
     private var recentSyncActivitySection: some View {
         let entries = Array(state.syncHistory.prefix(30))
         return VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
-            HStack(spacing: DesignTokens.Spacing.xs) {
-                Image(systemName: "clock.arrow.circlepath")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Color.accentColor)
-                    .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: DesignTokens.Spacing.xxs) {
+                HStack(spacing: DesignTokens.Spacing.xs) {
+                    Image(systemName: "clock.arrow.circlepath")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Color.accentColor)
+                        .accessibilityHidden(true)
 
-                Text("Recent Sync Activity")
-                    .font(DesignTokens.Typography.sectionTitle)
-                    .foregroundStyle(Color.primary)
+                    Text("Recent Sync Activity")
+                        .font(DesignTokens.Typography.sectionTitle)
+                        .foregroundStyle(Color.primary)
 
-                if !state.syncHistory.isEmpty {
-                    Text("\(state.syncHistory.count)")
-                        .font(DesignTokens.Typography.metaMonospaced)
-                        .monospacedDigit()
-                        .foregroundStyle(Color.secondary)
+                    if !state.syncHistory.isEmpty {
+                        Text("\(state.syncHistory.count)")
+                            .font(DesignTokens.Typography.metaMonospaced)
+                            .monospacedDigit()
+                            .foregroundStyle(Color.secondary)
+                    }
+
+                    Spacer()
+
+                    Button {
+                        openPersistentLogFile()
+                    } label: {
+                        Label("Open Log File", systemImage: "doc.text")
+                            .font(DesignTokens.Typography.metaMedium)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("Reveal persistent agymg.log in Finder")
+                    .accessibilityLabel("Open Log File")
+
+                    Button(role: .destructive) {
+                        showClearLogsConfirmation = true
+                    } label: {
+                        Label("Clear", systemImage: "trash")
+                            .font(DesignTokens.Typography.metaMedium)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(state.syncHistory.isEmpty)
+                    .help("Clear recent session sync history")
+                    .accessibilityLabel("Clear sync activity")
                 }
 
-                Spacer()
-
-                Button {
-                    openPersistentLogFile()
-                } label: {
-                    Label("Open Log File", systemImage: "doc.text")
-                        .font(DesignTokens.Typography.metaMedium)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .help("Reveal persistent agymg.log in Finder")
-                .accessibilityLabel("Open Log File")
-
-                Button(role: .destructive) {
-                    showClearLogsConfirmation = true
-                } label: {
-                    Label("Clear", systemImage: "trash")
-                        .font(DesignTokens.Typography.metaMedium)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(state.syncHistory.isEmpty)
-                .help("Clear recent session sync history")
-                .accessibilityLabel("Clear sync activity")
+                Text("Live audit log of config writes across your Master Vault and workspaces.")
+                    .font(DesignTokens.Typography.meta)
+                    .foregroundStyle(Color.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             if entries.isEmpty {

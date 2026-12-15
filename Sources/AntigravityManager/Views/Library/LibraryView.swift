@@ -23,6 +23,17 @@ public enum LibraryMode: String, CaseIterable, Identifiable, Sendable {
         case .plugins: return "Search plugins…"
         }
     }
+
+    public var explainerSubtitle: String {
+        switch self {
+        case .mcpServers:
+            return "Tools your AI agents can call (APIs, databases, browsers). Toggle Global for every repo, or Scope to specific projects."
+        case .skills:
+            return "Reusable SKILL.md playbooks synced across Antigravity and Claude Code. Click any built-in skill to inspect or fork into your Vault."
+        case .plugins:
+            return "Bundled MCP servers and skills, including Antigravity Marketplace plugins."
+        }
+    }
 }
 
 public enum LibraryFilter: String, CaseIterable, Identifiable, Sendable {
@@ -32,6 +43,19 @@ public enum LibraryFilter: String, CaseIterable, Identifiable, Sendable {
     case issues = "Issues"
 
     public var id: String { rawValue }
+
+    public func tooltip(for mode: LibraryMode, count: Int) -> String {
+        switch self {
+        case .all:
+            return "Show all \(mode.rawValue.lowercased()) in your Master Vault (\(count))"
+        case .global:
+            return "Active across every repository (\(count))"
+        case .dormant:
+            return "Active tools with 0 calls in the last 30 days of agent sessions (\(count))"
+        case .issues:
+            return "Servers with broken commands, expired auth, or config drift (\(count))"
+        }
+    }
 }
 
 public enum InspectedLibraryResource: Equatable, Sendable {
@@ -77,6 +101,14 @@ public struct LibraryView: View {
         self._isInspectorPresented = isInspectorPresented
     }
 
+    public static func shouldShowGlobalCoreLeanTip(
+        mode: LibraryMode,
+        globalServerCount: Int,
+        store: GuidanceStore = .shared
+    ) -> Bool {
+        mode == .mcpServers && globalServerCount >= 6 && store.isTipVisible(.globalCoreLean)
+    }
+
     public var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: DesignTokens.Spacing.sm) {
@@ -84,7 +116,37 @@ public struct LibraryView: View {
                     vaultWarningBanner(warning)
                 }
 
+                if !GuidanceStore.shared.isChecklistDismissed {
+                    GuidanceChecklistStrip(
+                        state: state,
+                        onOpenInspector: {
+                            if !GuidanceStore.shared.rememberedInspectorOpen {
+                                WindowRouter.shared.requestToggleInspector()
+                            }
+                        }
+                    )
+                }
+
+                modeExplainerStrip
+
                 topControlBar
+
+                if Self.shouldShowGlobalCoreLeanTip(
+                    mode: mode,
+                    globalServerCount: state.globalServerIds.count
+                ) {
+                    InlineGuidanceTipStrip(
+                        icon: "lightbulb",
+                        message: "You have \(state.globalServerIds.count) global MCPs loading in every chat. Move repo-specific tools to Project Scope via each row's Scope menu to stay under Antigravity's 100-tool limit.",
+                        actionLabel: "How Scope Works",
+                        onAction: {
+                            WindowRouter.shared.requestFeatureGuide(tab: .howItWorks, openControlCenterIfNeeded: false)
+                        },
+                        onDismiss: {
+                            GuidanceStore.shared.dismissTip(.globalCoreLean)
+                        }
+                    )
+                }
 
                 switch mode {
                 case .mcpServers:
@@ -105,6 +167,46 @@ public struct LibraryView: View {
             selectedFilter = .all
             searchText = ""
         }
+    }
+
+    // MARK: - Mode Explainer Strip
+
+    private var modeExplainerStrip: some View {
+        HStack(alignment: .center, spacing: DesignTokens.Spacing.xs) {
+            Text(mode.explainerSubtitle)
+                .font(DesignTokens.Typography.meta)
+                .foregroundStyle(Color.secondary)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Spacer(minLength: DesignTokens.Spacing.xs)
+
+            InfoPopoverButton(
+                title: "How Scopes Work",
+                summary: "Every item lives safely in your Master Vault. Choose whether it loads everywhere, in selected repos, or stays parked in the Vault.",
+                points: [
+                    InfoPopoverPoint(
+                        icon: "archivebox",
+                        heading: "Vault Only",
+                        detail: "Saved in your Master Vault catalog without loading into any agent session."
+                    ),
+                    InfoPopoverPoint(
+                        icon: "globe",
+                        heading: "Global Core",
+                        detail: "Loaded automatically in every workspace across Antigravity, Claude Code, and OpenCode."
+                    ),
+                    InfoPopoverPoint(
+                        icon: "folder",
+                        heading: "Project Scope",
+                        detail: "Isolated to specific repositories via each row's Scope menu to keep startup context lean."
+                    )
+                ],
+                reassuranceNote: "Toggling a tool off keeps it safely stored in your Master Vault — nothing is uninstalled.",
+                guideTab: .howItWorks,
+                helpText: "Learn how Vault Only, Global Core, and Project Scope work"
+            )
+        }
+        .padding(.horizontal, DesignTokens.Spacing.xxs)
     }
 
     // MARK: - Vault Integrity Warning Banner
@@ -291,7 +393,7 @@ public struct LibraryView: View {
                     )
                 }
                 .buttonStyle(.plain)
-                .help("Show \(filter.rawValue.lowercased()) \(mode.rawValue.lowercased()) (\(count))")
+                .help(filter.tooltip(for: mode, count: count))
                 .accessibilityLabel("Filter: \(filter.rawValue), \(count) items")
             }
         }

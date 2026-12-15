@@ -23,13 +23,59 @@ public struct MasterVaultInspectorView: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: DesignTokens.Spacing.sm) {
-            if let inspectedResource {
+            if let inspectedResource, hasResolvableResource(inspectedResource) {
                 selectedResourceSection(inspectedResource)
+            } else {
+                emptySelectionPromptCard
             }
             vaultDiagnosticsCard
             vaultOverviewCard
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    // MARK: - Empty Selection Prompt Card
+
+    private var emptySelectionPromptCard: some View {
+        VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
+            HStack(spacing: DesignTokens.Spacing.xs) {
+                Image(systemName: "sidebar.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+                    .accessibilityHidden(true)
+                Text("Row Inspector")
+                    .font(DesignTokens.Typography.sectionHeader)
+                    .foregroundStyle(Color.primary)
+                Spacer()
+                Button("Feature Guide") {
+                    WindowRouter.shared.requestFeatureGuide(tab: .features, openControlCenterIfNeeded: false)
+                }
+                .buttonStyle(.plain)
+                .font(DesignTokens.Typography.metaMedium)
+                .foregroundStyle(Color.accentColor)
+                .help("Open Feature Guide to explore all capabilities (⇧⌘/)")
+                .accessibilityLabel("Open Feature Guide")
+            }
+
+            Text("Click any MCP server, skill, or plugin row to inspect its token cost, environment keys, and enabled workspaces.")
+                .font(DesignTokens.Typography.meta)
+                .foregroundStyle(Color.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(DesignTokens.Spacing.sm)
+        .nativeCardSurface(cornerRadius: DesignTokens.CornerRadius.cardRadius)
+    }
+
+    private func hasResolvableResource(_ resource: InspectedLibraryResource) -> Bool {
+        switch resource {
+        case .server(let serverId):
+            return state.servers.contains(where: { $0.id == serverId })
+        case .skill(let skillId):
+            return state.skills.contains(where: { $0.id == skillId })
+                || state.builtinSkills.contains(where: { $0.id == skillId })
+        case .plugin(let pluginId):
+            return state.plugins.contains(where: { $0.id == pluginId })
+        }
     }
 
     // MARK: - Selected Resource Inspection

@@ -181,6 +181,8 @@ public struct ProjectContextAuditStrip: View {
                     .help("\(s.totalDormantCount) active resource(s) had 0 invocations in the last 30 days")
             }
 
+            contextMetricsInfoButton
+
             Spacer(minLength: DesignTokens.Spacing.xs)
 
             if hasScannedSessions && s.dormantProjectTotalCount > 0 {
@@ -189,7 +191,7 @@ public struct ProjectContextAuditStrip: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.mini)
-                .help("Disable \(s.dormantProjectTotalCount) dormant Project Scope resource(s) in \(project.name)")
+                .help("Safely uncheck \(s.dormantProjectTotalCount) unused Project Scope resource(s) in \(project.name) — keeps them in Master Vault")
                 .accessibilityLabel("Prune \(s.dormantProjectTotalCount) dormant project resources")
             }
 
@@ -322,6 +324,33 @@ public struct ProjectContextAuditStrip: View {
         }
         .padding(.horizontal, DesignTokens.Spacing.sm)
         .padding(.vertical, DesignTokens.Spacing.xs)
+    }
+
+    private var contextMetricsInfoButton: some View {
+        InfoPopoverButton(
+            title: "Workspace Context Audit",
+            summary: "Tracks active tools, startup context tokens, and 30-day usage for this workspace so agents stay responsive.",
+            points: [
+                InfoPopoverPoint(
+                    icon: "gauge.with.dots.needle.33percent",
+                    heading: "Antigravity 100-Tool Ceiling",
+                    detail: "Antigravity drops or fails to load MCP tools beyond 100 active tools."
+                ),
+                InfoPopoverPoint(
+                    icon: "text.magnifyingglass",
+                    heading: "Startup Tokens & Deferred Search",
+                    detail: "Estimated tokens injected before your first prompt; Claude Code automatically defers tool schemas above 10k tokens."
+                ),
+                InfoPopoverPoint(
+                    icon: "clock.arrow.circlepath",
+                    heading: "Dormant, Prune & Used Projects Only",
+                    detail: "Based on the last 30 days of sessions; pruning only unchecks unused tools for this workspace — nothing is deleted from your Master Vault."
+                )
+            ],
+            reassuranceNote: "Non-destructive: Prune and Used Projects Only keep every tool safely stored in your Master Vault.",
+            guideTab: .playbooks,
+            helpText: "Learn what startup tokens, the 100-tool ceiling, and dormant pruning mean"
+        )
     }
 
     private func iconName(for kind: ManagedResourceKind) -> String {

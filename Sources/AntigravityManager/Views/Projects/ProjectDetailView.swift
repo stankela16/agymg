@@ -31,12 +31,48 @@ public struct ProjectDetailView: View {
         state.projects.first(where: { $0.id == projectId }) ?? initialProject
     }
 
+    public static func shouldShowWorkspaceInspectorTip(
+        project: ProjectProfile,
+        safetyAudit: ProjectSafetyAudit?,
+        store: GuidanceStore = .shared
+    ) -> Bool {
+        guard !store.rememberedInspectorOpen, store.isTipVisible(.workspaceInspector) else {
+            return false
+        }
+        let hasEnabledResources = !project.enabledMCPServerIds.isEmpty
+            || !project.enabledSkillIds.isEmpty
+            || !project.enabledPluginIds.isEmpty
+        let hasAuditWarning = safetyAudit?.overallStatus == .warning
+            || safetyAudit?.overallStatus == .failed
+        return hasEnabledResources || hasAuditWarning
+    }
+
     public var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: DesignTokens.Spacing.sm) {
                 ProjectHeaderView(state: state, project: project)
 
                 ProjectContextAuditStrip(state: state, project: project)
+
+                if Self.shouldShowWorkspaceInspectorTip(
+                    project: project,
+                    safetyAudit: state.projectSafetyAudits[project.id]
+                ) {
+                    InlineGuidanceTipStrip(
+                        icon: "sidebar.right",
+                        message: "Open the right Inspector (⌥⌘I) to see exact Antigravity, Claude Code, and OpenCode config files written for this workspace and run Git safety audits.",
+                        actionLabel: "Show Inspector",
+                        onAction: {
+                            if !GuidanceStore.shared.rememberedInspectorOpen {
+                                WindowRouter.shared.requestToggleInspector()
+                            }
+                            GuidanceStore.shared.dismissTip(.workspaceInspector)
+                        },
+                        onDismiss: {
+                            GuidanceStore.shared.dismissTip(.workspaceInspector)
+                        }
+                    )
+                }
 
                 ProjectRecommendationsCard(
                     state: state,
