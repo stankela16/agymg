@@ -24,6 +24,8 @@ public final class WindowRouter {
     public var focusSearchToken: UUID = UUID()
     public var isOmniImportPresented: Bool = false
     public var toggleInspectorToken: UUID = UUID()
+    public var isFeatureGuidePresented: Bool = false
+    public var featureGuideInitialTab: FeatureGuideTab = .howItWorks
 
     /// When `false` (Menu Bar First default), `agymg` runs quietly in `.accessory` mode
     /// and only elevates to `.regular` while the Control Center window is open.
@@ -256,6 +258,7 @@ public final class WindowRouter {
     }
 
     public func toggleQuickSwitcher() {
+        GuidanceStore.shared.markMilestone(.triedQuickSwitcher)
         dismissPopover()
         onToggleQuickSwitcher?()
     }
@@ -271,7 +274,19 @@ public final class WindowRouter {
         }
     }
 
+    public func requestFeatureGuide(
+        tab: FeatureGuideTab = .howItWorks,
+        openControlCenterIfNeeded: Bool = true
+    ) {
+        featureGuideInitialTab = tab
+        isFeatureGuidePresented = true
+        if openControlCenterIfNeeded {
+            triggerOpen()
+        }
+    }
+
     public func requestToggleInspector() {
+        GuidanceStore.shared.markMilestone(.checkedHealthOrInspector)
         toggleInspectorToken = UUID()
     }
 
@@ -309,6 +324,13 @@ public final class WindowRouter {
 
     public static func requestOmniImport(openControlCenterIfNeeded: Bool = true) {
         shared.requestOmniImport(openControlCenterIfNeeded: openControlCenterIfNeeded)
+    }
+
+    public static func requestFeatureGuide(
+        tab: FeatureGuideTab = .howItWorks,
+        openControlCenterIfNeeded: Bool = true
+    ) {
+        shared.requestFeatureGuide(tab: tab, openControlCenterIfNeeded: openControlCenterIfNeeded)
     }
 
     public static func requestToggleInspector() {
