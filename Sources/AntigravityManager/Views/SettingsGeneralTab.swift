@@ -51,6 +51,8 @@ public struct SettingsGeneralTab: View {
     @State private var shortcutValidationMessage: String? = nil
     @State private var isHoveringRecorder = false
     @State private var monitorBox = ShortcutEventMonitorBox()
+    @State private var didResetGuidanceTips = false
+    @State private var resetFeedbackTask: Task<Void, Never>? = nil
 
     private static let modifierKeyCodes: Set<Int> = [
         kVK_Command,
@@ -74,6 +76,7 @@ public struct SettingsGeneralTab: View {
             startupAndPresenceSection
             quickSwitcherSection
             workflowAndNotificationsSection
+            guidanceAndHelpSection
         }
         .formStyle(.grouped)
         .onAppear {
@@ -81,6 +84,7 @@ public struct SettingsGeneralTab: View {
         }
         .onDisappear {
             stopRecordingShortcut()
+            resetFeedbackTask?.cancel()
         }
         .onChange(of: hotkeyManager.isEnabled) { _, enabled in
             if !enabled {
@@ -432,6 +436,72 @@ public struct SettingsGeneralTab: View {
             }
             .pickerStyle(.menu)
             .accessibilityLabel("Preferred Terminal")
+        }
+    }
+
+    // MARK: - Guidance & Help
+
+    private var guidanceAndHelpSection: some View {
+        Section("Guidance & Help") {
+            HStack(spacing: DesignTokens.Spacing.xs) {
+                VStack(alignment: .leading, spacing: DesignTokens.Spacing.xxs) {
+                    Text("Feature Guide & Playbooks")
+                        .font(DesignTokens.Typography.rowTitle)
+                        .foregroundStyle(DesignTokens.ink)
+                    Text("Walk through Master Vault, scope isolation, playbooks, keyboard shortcuts, and CLI 2.0.")
+                        .font(DesignTokens.Typography.rowSubtitle)
+                        .foregroundStyle(DesignTokens.inkSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Spacer(minLength: DesignTokens.Spacing.xs)
+
+                Button("Open Guide…") {
+                    WindowRouter.shared.requestFeatureGuide(tab: .howItWorks)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("Open Feature Guide & Playbooks (⇧⌘/)")
+                .accessibilityLabel("Open Feature Guide and Playbooks")
+            }
+
+            HStack(spacing: DesignTokens.Spacing.xs) {
+                VStack(alignment: .leading, spacing: DesignTokens.Spacing.xxs) {
+                    HStack(spacing: DesignTokens.Spacing.xs) {
+                        Text("Checklist & Contextual Tips")
+                            .font(DesignTokens.Typography.rowTitle)
+                            .foregroundStyle(DesignTokens.ink)
+                        if didResetGuidanceTips {
+                            statusPill("Restored", color: DesignTokens.Colors.statusSuccess)
+                        }
+                    }
+                    Text("Bring back the getting-started checklist and any dismissed inline tips across views.")
+                        .font(DesignTokens.Typography.rowSubtitle)
+                        .foregroundStyle(DesignTokens.inkSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Spacer(minLength: DesignTokens.Spacing.xs)
+
+                Button("Reset Tips") {
+                    GuidanceStore.shared.resetAllGuidance()
+                    withAnimation(DesignTokens.snappySpring) {
+                        didResetGuidanceTips = true
+                    }
+                    resetFeedbackTask?.cancel()
+                    resetFeedbackTask = Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: 2_500_000_000)
+                        guard !Task.isCancelled else { return }
+                        withAnimation(DesignTokens.snappySpring) {
+                            didResetGuidanceTips = false
+                        }
+                    }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("Restore dismissed checklist and contextual tips")
+                .accessibilityLabel("Reset Checklist and Contextual Tips")
+            }
         }
     }
 

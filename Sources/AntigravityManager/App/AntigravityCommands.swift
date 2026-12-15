@@ -7,7 +7,7 @@ import AppKit
 /// - Edit Menu: Standard clipboard & editing (TextEditingCommands), Find… (⌘F)
 /// - View Menu: Library & Health navigation (⌘1–⌘4), Quick Switcher… (⌘K), Toggle Inspector (⌥⌘I), Sidebar toggle (⌃⌘S)
 /// - Window Menu: Antigravity Control Center (⌘0)
-/// - Help Menu: agymg Documentation, Report an Issue
+/// - Help Menu: Feature Guide & Playbooks… (⇧⌘/), Keyboard Shortcuts & CLI…, agymg Documentation, Report an Issue
 public struct AntigravityCommands: Commands {
     @Bindable var state: AppState
 
@@ -134,6 +134,17 @@ public struct AntigravityCommands: Commands {
 
         // MARK: - Help Menu
         CommandGroup(replacing: .help) {
+            Button("Feature Guide & Playbooks…") {
+                WindowRouter.shared.requestFeatureGuide(tab: .howItWorks)
+            }
+            .keyboardShortcut("/", modifiers: [.command, .shift])
+
+            Button("Keyboard Shortcuts & CLI…") {
+                WindowRouter.shared.requestFeatureGuide(tab: .shortcutsAndCLI)
+            }
+
+            Divider()
+
             Button("agymg Documentation") {
                 if let url = URL(string: "https://github.com/stankela16/agymg#readme") {
                     NSWorkspace.shared.open(url)

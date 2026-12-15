@@ -6,14 +6,17 @@ public struct ControlCenterView: View {
     @State private var deletionTarget: DeletionTarget? = nil
     @State private var editingSkill: SkillDefinition? = nil
     @State private var editingServer: MCPServerDefinition? = nil
+    @Environment(\.openSettings) private var openSettings
     @State private var isNewSkillPresented: Bool = false
     @State private var pendingSkillToEditAfterNewSheet: SkillDefinition? = nil
+    @State private var pendingGuideActionAfterDismiss: FeatureGuideAction? = nil
     @State private var inspectedResource: InspectedLibraryResource? = nil
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
-    @State private var isInspectorPresented: Bool = false
+    @State private var isInspectorPresented: Bool
 
     public init(state: AppState) {
         self.state = state
+        self._isInspectorPresented = State(initialValue: GuidanceStore.shared.rememberedInspectorOpen)
     }
 
     /// Normalizes legacy v1 `NavigationSection` cases onto their active v2 sidebar tags so the
@@ -103,13 +106,55 @@ public struct ControlCenterView: View {
                 initialTargetProjectId: activeProjectIdForOmniImport
             )
         }
+        .sheet(isPresented: Bindable(WindowRouter.shared).isFeatureGuidePresented, onDismiss: {
+            if let pendingAction = pendingGuideActionAfterDismiss {
+                pendingGuideActionAfterDismiss = nil
+                pendingAction.perform(
+                    state: state,
+                    onOpenInspector: {
+                        withAnimation(DesignTokens.snappySpring) {
+                            isInspectorPresented = true
+                        }
+                    },
+                    onOpenSettings: {
+                        if !PathConstants.isRunningUnderTests {
+                            openSettings()
+                        }
+                    }
+                )
+            }
+        }) {
+            FeatureGuideSheet(
+                state: state,
+                initialTab: WindowRouter.shared.featureGuideInitialTab,
+                onOpenInspector: {
+                    withAnimation(DesignTokens.snappySpring) {
+                        isInspectorPresented = true
+                    }
+                },
+                onPerformAction: { action in
+                    pendingGuideActionAfterDismiss = action
+                }
+            )
+        }
         .alert(item: $deletionTarget) { target in
             deletionAlert(for: target)
         }
         .onAppear {
             normalizeLegacyLandingSelection()
+            let rememberedOpen = GuidanceStore.shared.rememberedInspectorOpen
+            if isInspectorPresented != rememberedOpen {
+                isInspectorPresented = rememberedOpen
+            }
+            Self.markHealthMilestoneIfNeeded(for: state.navigationSelection, state: state)
             consumeRequestedSkillToEdit()
             consumePendingServerToEdit()
+        }
+        .onChange(of: isInspectorPresented) { _, newValue in
+            Self.persistInspectorState(newValue)
+        }
+        .onChange(of: state.navigationSelection) { _, newSelection in
+            Self.markHealthMilestoneIfNeeded(for: newSelection, state: state)
         }
         .onChange(of: state.requestedSkillToEdit) { _, _ in
             consumeRequestedSkillToEdit()
@@ -178,6 +223,29 @@ public struct ControlCenterView: View {
     }
 
     // MARK: - Routing & Lifecycle Helpers
+
+    @MainActor
+    internal static func persistInspectorState(
+        _ isOpen: Bool,
+        store: GuidanceStore = .shared
+    ) {
+        guard store.rememberedInspectorOpen != isOpen else { return }
+        store.rememberedInspectorOpen = isOpen
+        if isOpen {
+            store.markMilestone(.checkedHealthOrInspector)
+        }
+    }
+
+    @MainActor
+    internal static func markHealthMilestoneIfNeeded(
+        for section: NavigationSection,
+        state: AppState,
+        store: GuidanceStore = .shared
+    ) {
+        if normalizedSelection(for: section, state: state) == .health {
+            store.markMilestone(.checkedHealthOrInspector)
+        }
+    }
 
     private func normalizeLegacyLandingSelection() {
         let normalized = Self.normalizedSelection(for: state.navigationSelection, state: state)

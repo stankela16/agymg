@@ -142,6 +142,14 @@ public struct ControlCenterToolbar: ToolbarContent {
             }
             .help(isInspectorPresented ? "Hide Inspector panel (⌥⌘I)" : "Show Inspector panel (⌥⌘I)")
             .accessibilityLabel(isInspectorPresented ? "Hide Inspector" : "Show Inspector")
+
+            Button {
+                WindowRouter.shared.requestFeatureGuide(tab: .howItWorks, openControlCenterIfNeeded: false)
+            } label: {
+                Label("Guide", systemImage: "questionmark.circle")
+            }
+            .help("Feature Guide & Shortcuts (⇧⌘/)")
+            .accessibilityLabel("Feature Guide and Shortcuts")
         }
     }
 

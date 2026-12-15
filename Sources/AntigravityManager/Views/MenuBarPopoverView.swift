@@ -490,6 +490,14 @@ public struct MenuBarPopoverView: View {
 
             Divider()
 
+            Button {
+                WindowRouter.shared.requestFeatureGuide(tab: .howItWorks)
+            } label: {
+                Label("Feature Guide & Shortcuts…", systemImage: "questionmark.circle")
+            }
+
+            Divider()
+
             Button(role: .destructive) {
                 NSApplication.shared.terminate(nil)
             } label: {
